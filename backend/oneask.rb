@@ -23,6 +23,20 @@ module OneAsk
     { key: "maintenance", label: "Ongoing updates", question: "Who will update and maintain the website after it launches?", choices: ["I will manage it", "The developer should help", "Decide later", "Not sure"], rank: 35 }
   ].freeze
 
+  LOCAL_EXTRACTION_PATTERNS = {
+    "purpose" => /\b(?:booking|book|appointment|e-?commerce|online store|sell(?:ing)?|portfolio|showcase|informational|lead generation|generate leads|take bookings|share information)\b/i,
+    "audience" => /\b(?:audience|customers?|clients?|users?|families|visitors|patients|students|members|businesses|homeowners|tourists)\b/i,
+    "pages" => /\b(?:pages?|sections?|sitemap|home page|about us|landing page|gallery|portfolio page|contact page)\b/i,
+    "features" => /\b(?:feature|book(?:ing)?|appointments?|checkout|shopping cart|payments?|pay online|contact form|search|sign[ -]?in|log[ -]?in|accounts?|newsletter|upload|download)\b/i,
+    "content" => /\b(?:content|copy|text|photos?|images?|videos?|media|write|provide)\b/i,
+    "brand_assets" => /\b(?:logo|brand(?:ing)?|colou?rs?|design references?|style guide|visual identity)\b/i,
+    "domain_hosting" => /\b(?:domain|hosting|host(?:ed)?|website address|URL)\b/i,
+    "timeline" => /\b(?:timeline|deadline|launch|ready|within\s+\d+\s+(?:days?|weeks?|months?|years?)|ASAP|urgent|by\s+\w+(?:\s+\d{1,2})?)\b/i,
+    "integrations" => /\b(?:integrat(?:e|es|ed|ing|ion|ions)|connect(?:s|ed|ing)? with|sync(?:s|ed|ing)? with|CRM|Mailchimp|Stripe|Google Calendar|Zapier|Salesforce|HubSpot|Shopify)\b/i,
+    "budget" => /\b(?:budget|cost|price|spend|currency)\b|[$€£₹]\s?\d|\b(?:USD|INR|EUR|GBP)\s?\d/i,
+    "maintenance" => /\b(?:maint(?:ain|enance)|updat(?:e|es|ed|ing)|support|manage after|ongoing)\b/i
+  }.freeze
+
   DELIVERABLES = [
     { key: "requirements", title: "Approved project requirements" },
     { key: "sitemap", title: "Page list and site structure" },
@@ -311,7 +325,7 @@ module OneAsk
       value = fact["value"].to_s.strip
       quote = fact["quote"].to_s
       return ["missing", nil, nil] if value.empty? || quote.empty? || !source.include?(quote)
-      status = if fact["status"].to_s.downcase == "assumption" || quote.match?(/\b(?:not sure|unsure|maybe|probably|i think|might)\b/i)
+      status = if fact["status"].to_s.downcase == "assumption" || quote.match?(/\b(?:not sure|unsure|maybe|probably|i think|might|perhaps|possibly|undecided|not decided|haven't decided|have not decided)\b/i)
                  "assumption"
                else
                  "confirmed"
@@ -320,7 +334,8 @@ module OneAsk
     end
 
     def extract_facts(source)
-      return [] if ENV["OPENAI_API_KEY"].to_s.empty?
+      return extract_facts_locally(source) if ENV["OPENAI_API_KEY"].to_s.empty?
+
       base = ENV.fetch("OPENAI_BASE_URL", "https://api.openai.com/v1").sub(%r{/\z}, "")
       uri = URI("#{base}/chat/completions")
       raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be an HTTP(S) URL with a host.") unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
@@ -356,6 +371,14 @@ module OneAsk
       raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be a valid HTTP(S) URL.")
     rescue JSON::ParserError
       raise ApiError.new(502, "extraction_failed", "The extraction service returned invalid JSON.")
+    end
+
+    def extract_facts_locally(source)
+      sentences = source.split(/(?<=[.!?])\s+|\n+/).map(&:strip).reject(&:empty?)
+      LOCAL_EXTRACTION_PATTERNS.each_with_object([]) do |(key, pattern), facts|
+        sentence = sentences.find { |part| pattern.match?(part) }
+        facts << { "key" => key, "value" => sentence, "quote" => sentence, "status" => "confirmed" } if sentence
+      end
     end
 
     def list_briefs

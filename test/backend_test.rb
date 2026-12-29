@@ -99,6 +99,42 @@ class OneAskBackendTest < Minitest::Test
     assert_nil purpose["evidence_quote"]
   end
 
+  def test_local_extraction_processes_common_brief_details_without_provider
+    source = [
+      "We run a bakery and need an online store with checkout.",
+      "Our audience may be local families, but we have not decided.",
+      "The site needs Home, About, and Menu pages.",
+      "Visitors should book cake tastings.",
+      "We will provide photos and text.",
+      "We have a logo and brand colors.",
+      "Our domain is ready; hosting is not.",
+      "Launch in six weeks.",
+      "Connect Stripe and Mailchimp.",
+      "Our budget is $4,000 USD.",
+      "We will update the site ourselves."
+    ].join(" ")
+    previous_api_key = ENV.delete("OPENAI_API_KEY")
+    app = OneAsk::App.new(db_path: File.join(@directory, "local.sqlite3"), admin_token: ADMIN)
+
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: source)
+    ))
+
+    assert_equal 201, status
+    items = payload.dig("brief", "items").each_with_object({}) { |item, by_key| by_key[item["key"]] = item }
+    assert_equal OneAsk::CHECKLIST.map { |item| item[:key] }.sort, items.keys.sort
+    OneAsk::CHECKLIST.each do |entry|
+      item = items.fetch(entry[:key])
+      refute_equal "missing", item["status"], "#{entry[:key]} should be extracted"
+      assert_includes source, item.fetch("evidence_quote")
+    end
+    assert_equal "assumption", items.fetch("audience")["status"]
+    assert_equal "confirmed", items.fetch("purpose")["status"]
+  ensure
+    previous_api_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_api_key
+  end
+
   def test_configured_llm_extraction_uses_provider_and_keeps_exact_quote
     server = WEBrick::HTTPServer.new(
       BindAddress: "127.0.0.1",

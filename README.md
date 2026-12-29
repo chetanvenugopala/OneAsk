@@ -34,11 +34,11 @@ The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API 
 | `ONEASK_FOLLOW_UP_AFTER_HOURS` | No | Time after the current client question is first served before the backend creates one follow-up draft; defaults to `72`. |
 | `ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS` | No | How often the backend checks for overdue unanswered questions; defaults to `60`. |
 | `HOST` / `PORT` | No | API bind address and port; defaults to `127.0.0.1:8000`. |
-| `OPENAI_API_KEY` | No | Enables OpenAI-compatible structured extraction. If unset, new briefs conservatively start with every checklist item marked Missing. |
+| `OPENAI_API_KEY` | No | Enables OpenAI-compatible structured extraction. If unset, built-in local text rules extract common, explicitly stated brief details without a provider. |
 | `OPENAI_BASE_URL` | No | OpenAI-compatible API base URL; defaults to `https://api.openai.com/v1`. |
 | `OPENAI_MODEL` | No | Extraction model; defaults to `gpt-4o-mini`. |
 
-When extraction is enabled, the original client message is sent to the configured LLM provider. The backend accepts only returned quotes found verbatim in that message; unsupported or invalid quotes leave that checklist item Missing. Provider errors fail brief creation explicitly rather than silently falling back.
+Without `OPENAI_API_KEY`, built-in rules identify common details such as purpose, audience, pages, features, content, branding, domain/hosting, timeline, integrations, budget, and maintenance. They use the matching source sentence as evidence, leave unmatched fields Missing, and mark explicitly uncertain statements as Assumptions for review. This offline extraction is deliberately conservative, not a general-purpose language model. When a key is configured, the original client message is sent to the configured LLM provider instead. The backend accepts only returned quotes found verbatim in that message; unsupported or invalid quotes leave that checklist item Missing. Provider errors fail brief creation explicitly rather than silently falling back.
 
 ## Available checks
 
