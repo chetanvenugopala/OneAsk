@@ -84,6 +84,8 @@ module OneAsk
           return revoke_share_link(brief_id)
         elsif segments[3] == "follow-up" && segments.length == 4 && method == "POST"
           return create_follow_up(brief_id)
+        elsif segments[3] == "follow-ups" && segments.length == 4 && method == "GET"
+          return response(200, { follow_ups: fetch_follow_ups(brief_id) })
         elsif segments[3] == "approve" && segments.length == 4 && method == "POST"
           return approve_brief(brief_id)
         elsif segments[3] == "deliverables" && segments.length == 4 && method == "GET"
@@ -116,6 +118,44 @@ module OneAsk
     rescue StandardError => e
       warn("OneAsk API error: #{e.class}: #{e.message}")
       response(500, { error: { code: "internal_error", message: "The server could not complete the request." } })
+    end
+
+    def generate_due_follow_ups
+      delay_hours = Float(ENV.fetch("ONEASK_FOLLOW_UP_AFTER_HOURS", "72"))
+      unless delay_hours.finite? && delay_hours.positive?
+        raise ArgumentError, "ONEASK_FOLLOW_UP_AFTER_HOURS must be a finite number greater than zero"
+      end
+      cutoff = (Time.now.utc - delay_hours * 3_600).iso8601
+      generated = 0
+      with_db do |db|
+        db.transaction(:immediate)
+        due = db.execute(<<~SQL, [cutoff])
+          SELECT p.brief_id, p.item_key, i.label, i.question, i.choices_json
+          FROM question_prompts p
+          JOIN brief_items i ON i.brief_id = p.brief_id AND i.key = p.item_key
+          JOIN share_links s ON s.brief_id = p.brief_id AND s.active = 1
+          WHERE i.status = 'missing'
+            AND p.first_shown_at IS NOT NULL
+            AND p.follow_up_created_at IS NULL
+            AND p.first_shown_at <= ?
+            AND i.key = (
+              SELECT current.key FROM brief_items current
+              WHERE current.brief_id = i.brief_id AND current.status = 'missing'
+              ORDER BY current.rank DESC LIMIT 1
+            )
+        SQL
+        due.each do |row|
+          item = { label: row["label"], question: row["question"], choices: JSON.parse(row["choices_json"]) }
+          timestamp = now
+          db.execute("INSERT INTO follow_ups(id, brief_id, item_key, draft, created_at) VALUES (?, ?, ?, ?, ?)",
+                     [SecureRandom.uuid, row["brief_id"], row["item_key"], follow_up_text(item), timestamp])
+          db.execute("UPDATE question_prompts SET follow_up_created_at = ? WHERE brief_id = ? AND item_key = ?",
+                     [timestamp, row["brief_id"], row["item_key"]])
+          generated += 1
+        end
+        db.commit
+      end
+      generated
     end
 
     private
@@ -209,6 +249,13 @@ module OneAsk
             item_key TEXT NOT NULL,
             draft TEXT NOT NULL,
             created_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS question_prompts (
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            item_key TEXT NOT NULL,
+            first_shown_at TEXT,
+            follow_up_created_at TEXT,
+            PRIMARY KEY (brief_id, item_key)
           );
         SQL
         brief_columns = db.execute("PRAGMA table_info(briefs)").map { |column| column["name"] }
@@ -404,6 +451,7 @@ module OneAsk
       next_question = items.find { |item| item[:status] == "missing" }
       pending_approvals = items.select { |item| item[:status] == "assumption" && !item[:approved] }
                                .map { |item| { key: item[:key], label: item[:label], value: item[:value] } }
+      mark_question_shown(id, next_question[:key]) if next_question
       {
         brief_id: id, status: brief[:status], complete: next_question.nil?,
         question: next_question && { key: next_question[:key], label: next_question[:label],
@@ -498,6 +546,13 @@ module OneAsk
         approved = false unless status == "assumption"
         db.execute("UPDATE brief_items SET status = ?, value = ?, evidence_quote = ?, approved = ?, reviewed = ? WHERE brief_id = ? AND key = ?",
                    [status, value, quote, approved ? 1 : 0, reviewed ? 1 : 0, id, key])
+        if status == "missing" && row["status"] != "missing"
+          db.execute(<<~SQL, [id, key])
+            INSERT INTO question_prompts(brief_id, item_key, first_shown_at, follow_up_created_at)
+            VALUES (?, ?, NULL, NULL)
+            ON CONFLICT(brief_id, item_key) DO UPDATE SET first_shown_at = NULL, follow_up_created_at = NULL
+          SQL
+        end
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
       end
       response(200, { item: fetch_brief(id)[:items].find { |item| item[:key] == key } })
@@ -523,13 +578,49 @@ module OneAsk
       brief = fetch_brief(id)
       blocker = brief[:next_question]
       raise ApiError.new(409, "no_blocker", "There is no missing checklist item to follow up on.") unless blocker
-      choices = blocker[:choices].join(", ")
-      draft = "Hi! I’m putting together your website brief. To unblock #{blocker[:label].downcase}, #{blocker[:question].downcase} You can choose one of these options: #{choices}. If you’re unsure, just reply “Not sure” and I’ll note it as an assumption for your review."
+      draft = follow_up_text(blocker)
+      timestamp = now
       with_db do |db|
+        db.transaction(:immediate)
         db.execute("INSERT INTO follow_ups(id, brief_id, item_key, draft, created_at) VALUES (?, ?, ?, ?, ?)",
-                   [SecureRandom.uuid, id, blocker[:key], draft, now])
+                   [SecureRandom.uuid, id, blocker[:key], draft, timestamp])
+        db.execute(<<~SQL, [id, blocker[:key], timestamp, timestamp])
+          INSERT INTO question_prompts(brief_id, item_key, first_shown_at, follow_up_created_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(brief_id, item_key) DO UPDATE SET
+            first_shown_at = COALESCE(question_prompts.first_shown_at, excluded.first_shown_at),
+            follow_up_created_at = excluded.follow_up_created_at
+        SQL
+        db.commit
       end
       response(201, { item_key: blocker[:key], draft: draft })
+    end
+
+    def fetch_follow_ups(id)
+      with_db do |db|
+        brief_exists!(db, id)
+        db.execute("SELECT id, item_key, draft, created_at FROM follow_ups WHERE brief_id = ? ORDER BY created_at DESC",
+                   [id]).map do |row|
+          { id: row["id"], item_key: row["item_key"], draft: row["draft"], created_at: row["created_at"] }
+        end
+      end
+    end
+
+    def follow_up_text(blocker)
+      choices = blocker[:choices].join(", ")
+      "Hi! I’m putting together your website brief. To unblock #{blocker[:label].downcase}, #{blocker[:question].downcase} You can choose one of these options: #{choices}. If you’re unsure, just reply “Not sure” and I’ll note it as an assumption for your review."
+    end
+
+    def mark_question_shown(id, key)
+      timestamp = now
+      with_db do |db|
+        db.execute(<<~SQL, [id, key, timestamp])
+          INSERT INTO question_prompts(brief_id, item_key, first_shown_at, follow_up_created_at)
+          VALUES (?, ?, ?, NULL)
+          ON CONFLICT(brief_id, item_key) DO UPDATE SET
+            first_shown_at = COALESCE(question_prompts.first_shown_at, excluded.first_shown_at)
+        SQL
+      end
     end
 
     def fetch_deliverables(id)

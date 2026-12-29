@@ -200,6 +200,32 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "not_current_question", payload.dig("error", "code")
   end
 
+  def test_no_reply_sweeper_creates_one_draft_for_the_overdue_current_question
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    status, view = json_response(request("GET", "/api/client-links/#{token}"))
+    assert_equal 200, status
+    assert_equal "audience", view.dig("question", "key")
+
+    previous_delay = ENV["ONEASK_FOLLOW_UP_AFTER_HOURS"]
+    ENV["ONEASK_FOLLOW_UP_AFTER_HOURS"] = "72"
+    db = SQLite3::Database.new(@db_path)
+    db.execute("UPDATE question_prompts SET first_shown_at = ? WHERE brief_id = ? AND item_key = ?",
+               [(Time.now.utc - 73 * 3_600).iso8601, brief["id"], "audience"])
+    db.close
+
+    assert_equal 1, @app.generate_due_follow_ups
+    assert_equal 0, @app.generate_due_follow_ups
+    status, payload = json_response(request("GET", "/api/briefs/#{brief['id']}/follow-ups"))
+    assert_equal 200, status
+    assert_equal 1, payload.fetch("follow_ups").length
+    assert_equal "audience", payload.dig("follow_ups", 0, "item_key")
+    assert_includes payload.dig("follow_ups", 0, "draft"), "To unblock target audience"
+  ensure
+    db&.close unless db&.closed?
+    previous_delay.nil? ? ENV.delete("ONEASK_FOLLOW_UP_AFTER_HOURS") : ENV["ONEASK_FOLLOW_UP_AFTER_HOURS"] = previous_delay
+  end
+
   def test_concurrent_client_answers_do_not_skip_a_question
     brief = create_brief
     token = create_share_token(brief["id"])

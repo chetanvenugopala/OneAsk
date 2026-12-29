@@ -4,7 +4,7 @@
 
 This checkout has a Ruby HTTP API backed by SQLite, alongside the Vite/React marketing demo. API implementation is in `backend/oneask.rb` and the WEBrick process entry point is `backend/server.rb`. The frontend still renders the demo in `src/App.tsx`; its optional `onSubmit` callback is not connected to the API. Vite proxies `/api` to the local backend during development.
 
-The backend provides persistent briefs, fixed checklist questions ordered by blocker rank, quote validation, hashed/revocable client-link tokens, sequential client answers, assumption approvals, per-item developer review and final brief approval, a deliverables checklist, on-demand follow-up drafts, and text-based PDF export after approval.
+The backend provides persistent briefs, fixed checklist questions ordered by blocker rank, quote validation, hashed/revocable client-link tokens, sequential client answers, assumption approvals, per-item developer review and final brief approval, a deliverables checklist, timed no-reply follow-up drafts, and text-based PDF export after approval.
 
 ## Run locally
 
@@ -39,6 +39,8 @@ The API defaults to `http://127.0.0.1:8000`; SQLite data is stored at `backend/d
 | `ONEASK_DB_PATH` | `backend/data/oneask.sqlite3` | SQLite database file. |
 | `ONEASK_PUBLIC_APP_URL` | Empty | Frontend URL used to construct `client_url` when a link is created. |
 | `ONEASK_ALLOWED_ORIGIN` | `http://localhost:5173` | Allowed CORS origin. `http://127.0.0.1:5173` is also allowed for local development. |
+| `ONEASK_FOLLOW_UP_AFTER_HOURS` | `72` | Delay from when the current question is first served by its client link before one follow-up draft is created. Must be positive. |
+| `ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS` | `60` | Background check interval for overdue questions. Must be positive. |
 | `HOST` | `127.0.0.1` | Backend bind interface. |
 | `PORT` | `8000` | Backend HTTP port. |
 | `OPENAI_API_KEY` | Unset | Enables OpenAI-compatible extraction. The source message is sent to this provider when configured. |
@@ -65,6 +67,7 @@ SQLite stores:
 - `answers`: append-only client answer history with a flag for “Not sure”.
 - `deliverables`: fixed checklist entries with completion state.
 - `follow_ups`: generated draft history; drafts are not sent automatically.
+- `question_prompts`: first-served timestamp and draft-created timestamp for each checklist question, used to make overdue draft generation idempotent.
 
 The fixed checklist and its priority order live in `OneAsk::CHECKLIST` in `backend/oneask.rb`. Higher rank is asked first. “Not sure” (and explicit equivalents) becomes an unapproved assumption; other non-empty answers become confirmed with the exact answer as evidence. Answers must be submitted for the currently active question, so clients cannot skip ahead.
 
@@ -95,7 +98,8 @@ All JSON request bodies must be objects and are limited to 1 MB. `source_text` i
 | `GET /api/client-links/:token` | Link token | Return the next question, completion state, and pending assumption approvals. |
 | `POST /api/client-links/:token/answers` | Link token | Submit `{ "key": "audience", "answer": "..." }` for only the current question. |
 | `POST /api/client-links/:token/approvals` | Link token | Approve/reject an assumption with `{ "key": "...", "approved": true }`. |
-| `POST /api/briefs/:id/follow-up` | Admin | Create and persist a draft for the highest-ranked missing blocker; returns the text. |
+| `POST /api/briefs/:id/follow-up` | Admin | Immediately create and persist a draft for the highest-ranked missing blocker; returns the text. |
+| `GET /api/briefs/:id/follow-ups` | Admin | List generated drafts, newest first. Includes drafts created by the no-reply sweeper. |
 | `POST /api/briefs/:id/approve` | Admin | Finalize a brief only when no checklist item is Missing, all client assumptions are approved, and every item has been reviewed. |
 | `GET /api/briefs/:id/deliverables` | Admin | Read the fixed deliverables checklist. |
 | `PATCH /api/briefs/:id/deliverables/:key` | Admin | Update `{ "done": true }` for one item. |
@@ -158,8 +162,8 @@ Client-link answers can be plain text or one of the returned suggested choices. 
 
 ## Product scope and remaining work
 
-Implemented API workflows support website briefs, fixed checklist questions, one-at-a-time client answers, assumption approvals, developer item review, final developer approval, deliverable completion, follow-up draft generation, and PDF export. The supplied brief’s out-of-scope items remain out of scope: payments, chat, voice notes, and non-website projects.
+Implemented API workflows support website briefs, fixed checklist questions, one-at-a-time client answers, assumption approvals, developer item review, final developer approval, deliverable completion, timed follow-up draft generation, and PDF export. When the current question is first served through the client link, the backend records the time. If it remains the highest-ranked Missing item without an answer for 72 hours (configurable), the running backend creates one draft; it does not send the draft. The scheduler checks on startup and at the configured interval. The supplied brief’s out-of-scope items remain out of scope: payments, chat, voice notes, and non-website projects.
 
-The backend does not send follow-up messages, detect a no-reply timeout, or schedule reminders. The PDF is a text-based document, not a fillable AcroForm. The browser marketing demo is not yet a full developer dashboard/client questionnaire and does not call these endpoints; a frontend implementation must use the contracts above and pass the admin Bearer token only in a trusted developer surface, never in the public client page.
+The backend does not send follow-up messages or email reminders. The PDF is a text-based document, not a fillable AcroForm. The browser marketing demo is not yet a full developer dashboard/client questionnaire and does not call these endpoints; a frontend implementation must use the contracts above and pass the admin Bearer token only in a trusted developer surface, never in the public client page.
 
 Before public production deployment, replace the shared-token model with account-scoped authentication and authorization, add rate limiting and operational monitoring/backups, configure HTTPS and production CORS, and choose a durable managed database. The current SQLite/local HTTP service is a self-hosted starting backend and has not been deployed.
