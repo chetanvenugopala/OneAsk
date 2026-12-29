@@ -2,22 +2,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { analyzeBriefDetails } from "../src/config/briefDetails.ts"
 import { formatBriefMarkdown, refinePrompt } from "../src/lib/refineApi.ts"
-import { addBriefHistoryEntry, BRIEF_HISTORY_KEY, loadBriefHistory, removeBriefHistoryEntry } from "../src/lib/briefHistory.ts"
 
-// Minimal in-memory window/localStorage shim for Node tests.
-function installStorageShim() {
-  const store = new Map()
+// Minimal in-memory window shim for Node tests.
+function installWindowShim() {
   globalThis.window = {
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
-    localStorage: {
-      getItem: (k) => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: (k) => store.delete(k),
-      clear: () => store.clear(),
-    },
   }
-  return store
 }
 
 test("analyzeBriefDetails scores vague, partial, and clear briefs accurately", () => {
@@ -62,7 +53,7 @@ test("formatBriefMarkdown produces structured markdown with original notes", () 
 })
 
 test("refinePrompt parses valid responses and surfaces structured errors", async () => {
-  installStorageShim()
+  installWindowShim()
   const originalFetch = globalThis.fetch
 
   try {
@@ -106,26 +97,4 @@ test("refinePrompt parses valid responses and surfaces structured errors", async
   } finally {
     globalThis.fetch = originalFetch
   }
-})
-
-test("brief history saves, loads, deletes, and handles corrupt JSON", () => {
-  const store = installStorageShim()
-  store.set(BRIEF_HISTORY_KEY, "{broken json")
-  assert.deepEqual(loadBriefHistory(), [])
-
-  const result = {
-    goal: "G",
-    context: "C",
-    requirements: [],
-    output_format: "MD",
-    open_questions: [],
-    refined_prompt: "## Goal\nG",
-  }
-  const list1 = addBriefHistoryEntry([], { name: "Bakery", original: "Need bakery site", result })
-  assert.equal(list1.length, 1)
-  assert.equal(loadBriefHistory().length, 1)
-
-  const list2 = removeBriefHistoryEntry(list1, list1[0].id)
-  assert.equal(list2.length, 0)
-  assert.equal(loadBriefHistory().length, 0)
 })

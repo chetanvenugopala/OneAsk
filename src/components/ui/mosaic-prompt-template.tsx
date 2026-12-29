@@ -6,8 +6,7 @@ import { ScrollTrigger } from "gsap/ScrollTrigger"
 import { UI_FEATURES } from "@/config/uiFeatures"
 import { analyzeBriefDetails } from "@/config/briefDetails"
 import { BeforeAfterSlider } from "@/components/ui/BeforeAfterSlider"
-import { formatBriefMarkdown, refinePrompt, type RefineApiError, type RefinedBrief } from "@/lib/refineApi"
-import { addBriefHistoryEntry, loadBriefHistory, removeBriefHistoryEntry, type BriefHistoryEntry } from "@/lib/briefHistory"
+import { formatBriefMarkdown, refinePrompt, type RefinedBrief } from "@/lib/refineApi"
 
 /*
  * Mosaic Prompt Template: a landing page for an app builder you talk to.
@@ -548,12 +547,10 @@ export default function MosaicPromptTemplate({
   const [prompt, setPrompt] = React.useState("")
   const [morphing, setMorphing] = React.useState(false)
   const [refined, setRefined] = React.useState(null as RefinedBrief | null)
-  const [refineError, setRefineError] = React.useState(null as RefineApiError | null)
+  const [refineFailed, setRefineFailed] = React.useState(false)
   const [emptyError, setEmptyError] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
-  const [history, setHistory] = React.useState([] as BriefHistoryEntry[])
-  const [historyOpen, setHistoryOpen] = React.useState(false)
-  const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done" | "error")
+  const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done")
   const [platform, setPlatform] = React.useState(0)
   const [model, setModel] = React.useState(0)
   const [menuOpen, setMenuOpen] = React.useState(false)
@@ -591,6 +588,7 @@ export default function MosaicPromptTemplate({
     const text = plan.blurb
     buildTl.current?.kill()
     setSheet(false)
+    setRefineFailed(false)
     setPhase("idle")
     setPrompt(text)
     if (rootRef.current) scrollToEl(scrollerRef.current || window, rootRef.current, !reduced)
@@ -608,11 +606,6 @@ export default function MosaicPromptTemplate({
   }
 
   /* ---------- composer ---------- */
-
-  React.useEffect(() => {
-    if (!enableRefinement) return
-    setHistory(loadBriefHistory())
-  }, [enableRefinement])
 
   const copyTimer = React.useRef(0)
   React.useEffect(() => () => window.clearTimeout(copyTimer.current), [])
@@ -652,29 +645,11 @@ export default function MosaicPromptTemplate({
     URL.revokeObjectURL(url)
   }
 
-  const reopenHistoryEntry = (entry: BriefHistoryEntry) => {
-    abortRef.current?.abort()
-    buildTl.current?.kill()
-    setHistoryOpen(false)
-    setRefineError(null)
-    setEmptyError(false)
-    setPrompt(entry.original)
-    setBuilt({ name: entry.name, platform: platforms[platform]?.label || "App", prompt: entry.original })
-    setRefined(entry.result)
-    if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
-    setPhase("done")
-    if (rootRef.current) scrollToEl(scrollerRef.current || window, rootRef.current, !reduced)
-  }
-
-  const deleteHistoryEntry = (id: string) => {
-    setHistory((prev) => removeBriefHistoryEntry(prev, id))
-  }
-
   const runRefinement = (text: string) => {
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
-    setRefineError(null)
+    setRefineFailed(false)
     setEmptyError(false)
     setRefined(null)
     setCopied(false)
@@ -698,7 +673,6 @@ export default function MosaicPromptTemplate({
         if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
         setBuilt((prev) => ({ ...prev, prompt: res.original }))
         setRefined(res.result)
-        setHistory((prev) => addBriefHistoryEntry(prev, { name, original: res.original, result: res.result }))
         setStep(BUILD_STEPS.length)
         setPhase("done")
       })
@@ -706,9 +680,12 @@ export default function MosaicPromptTemplate({
         if (controller.signal.aborted) return
         if ((err as { name?: string })?.name === "AbortError") return
         buildTl.current?.kill()
+        window.clearTimeout(morphTimer.current)
+        setMorphing(false)
         if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
-        setRefineError(err as RefineApiError)
-        setPhase("error")
+        setRefineFailed(true)
+        setPhase("idle")
+        window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 30)
       })
   }
 
@@ -745,7 +722,7 @@ export default function MosaicPromptTemplate({
     buildTl.current?.kill()
     window.clearTimeout(morphTimer.current)
     setMorphing(false)
-    setRefineError(null)
+    setRefineFailed(false)
     if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
     if (!keep) {
       setPrompt("")
@@ -1506,6 +1483,7 @@ export default function MosaicPromptTemplate({
                       onChange={(e) => {
                         setPrompt(e.target.value)
                         if (emptyError) setEmptyError(false)
+                        if (refineFailed) setRefineFailed(false)
                         if (UI_FEATURES.reactiveMosaic && !reduced) mixRef.current.rippleAt = performance.now()
                       }}
                       onFocus={() => setFocused(true)}
@@ -1650,21 +1628,6 @@ export default function MosaicPromptTemplate({
                 </div>
               )}
 
-              {phase === "error" && (
-                <div className="mpt-error" role="alert">
-                  <span className="mpt-error-kicker mpt-enter">Couldn&apos;t refine brief</span>
-                  <p className="mpt-error-msg mpt-enter">{refineError?.message || "Something went wrong while contacting the backend."}</p>
-                  <div className="mpt-done-actions mpt-enter">
-                    <button type="button" className="mpt-ghost" onClick={() => reset(true)}>
-                      Edit request
-                    </button>
-                    <button type="button" className="mpt-solid" onClick={() => runRefinement(built.prompt || prompt.trim())}>
-                      Retry
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {phase === "done" && (
                 <div className={refined ? "mpt-done mpt-done-refined" : "mpt-done"}>
                   <div className="mpt-done-copy">
@@ -1770,49 +1733,10 @@ export default function MosaicPromptTemplate({
                 Describe your project first so OneAsk can analyze it.
               </p>
             )}
-            {enableRefinement && (
-              <div className="mpt-history-wrap">
-                <button
-                  type="button"
-                  className="mpt-history-toggle"
-                  aria-expanded={historyOpen}
-                  aria-controls={uid + "-history"}
-                  onClick={() => setHistoryOpen((o) => !o)}
-                >
-                  History ({history.length})
-                </button>
-                {historyOpen && (
-                  <div id={uid + "-history"} className="mpt-history-panel" role="region" aria-label="Saved brief history">
-                    {history.length === 0 ? (
-                      <p className="mpt-history-empty">No saved briefs yet. Refined briefs are stored locally here.</p>
-                    ) : (
-                      <ul className="mpt-history-list">
-                        {history.map((entry) => (
-                          <li key={entry.id} className="mpt-history-item">
-                            <div className="mpt-history-copy">
-                              <strong>{entry.name}</strong>
-                              <span>{entry.original}</span>
-                            </div>
-                            <div className="mpt-history-actions">
-                              <button type="button" className="mpt-history-btn" onClick={() => reopenHistoryEntry(entry)}>
-                                Open
-                              </button>
-                              <button
-                                type="button"
-                                className="mpt-history-btn mpt-history-del"
-                                aria-label={`Delete brief ${entry.name}`}
-                                onClick={() => deleteHistoryEntry(entry.id)}
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )}
-              </div>
+            {refineFailed && phase === "idle" && (
+              <p className="mpt-empty-msg" role="alert">
+                Couldn&apos;t refine. Press Enter to try again.
+              </p>
             )}
           </div>
 
@@ -2093,9 +2017,6 @@ const MPT_CSS = `
 
 .mpt-done{display:grid;grid-template-columns:1fr auto;gap:22px;align-items:center}
 .mpt-done-refined{grid-template-columns:minmax(0,1fr)}
-.mpt-error{display:flex;flex-direction:column;gap:10px;padding:4px 4px 2px}
-.mpt-error-kicker{font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:#f7b277}
-.mpt-error-msg{font-size:14px;line-height:1.55;color:#e0e0e7}
 .mpt-refined-pre{margin:4px 0 0;padding:14px 16px;border-radius:14px;background:rgba(12,12,16,.55);box-shadow:inset 0 0 0 1px rgba(214,228,255,.12);font:inherit;font-size:13.5px;line-height:1.55;color:#e6e6ee;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow:auto}
 .mpt-compare{position:relative;width:100%;min-height:220px;max-height:320px;border-radius:16px;overflow:hidden;background:rgba(12,12,16,.58);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16);margin-top:4px;contain:layout paint}
 .mpt-compare-layer{position:absolute;inset:0;padding:34px 16px 14px;overflow:auto;scrollbar-width:thin}
@@ -2112,20 +2033,6 @@ const MPT_CSS = `
 .mpt-compare-grip{position:relative;width:24px;height:36px;border-radius:999px;display:flex;align-items:center;justify-content:center;gap:3px;background:rgba(28,28,36,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.32),0 6px 18px rgba(0,0,0,.45)}
 .mpt-compare-grip i{display:block;width:1.5px;height:12px;border-radius:2px;background:var(--mpt-a1)}
 .mpt-empty-msg{font-size:12.5px;color:#f7c597;padding:4px 12px;border-radius:999px;background:rgba(36,22,12,.68);box-shadow:inset 0 0 0 1px rgba(244,184,96,.3);animation:mpt-ui-in var(--mpt-dur-fast) var(--mpt-ease) both}
-.mpt-history-wrap{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%}
-.mpt-history-toggle{height:30px;padding:0 13px;border-radius:999px;font-size:12px;font-weight:550;color:#d6d6de;background:rgba(20,20,26,.54);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.14);transition:color var(--mpt-dur-fast) var(--mpt-ease),background var(--mpt-dur-fast) var(--mpt-ease),box-shadow var(--mpt-dur-fast) var(--mpt-ease)}
-.mpt-history-toggle:hover{color:#fff;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(169,220,255,.35)}
-.mpt-history-panel{width:100%;max-height:240px;overflow:auto;padding:12px;border-radius:16px;background:rgba(16,16,22,.82);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.14),0 18px 46px rgba(0,0,0,.45);animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
-.mpt-history-empty{font-size:13px;color:var(--mpt-mute);text-align:center;padding:10px 8px}
-.mpt-history-list{display:grid;gap:8px}
-.mpt-history-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 11px;border-radius:11px;background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
-.mpt-history-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
-.mpt-history-copy strong{font-size:13px;font-weight:600;color:#fff}
-.mpt-history-copy span{font-size:12px;color:var(--mpt-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:440px}
-.mpt-history-actions{display:flex;gap:6px;flex:none}
-.mpt-history-btn{height:28px;padding:0 10px;border-radius:8px;font-size:12px;font-weight:550;color:#e6e6ee;background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);transition:background var(--mpt-dur-fast) var(--mpt-ease),color var(--mpt-dur-fast) var(--mpt-ease)}
-.mpt-history-btn:hover{background:rgba(255,255,255,.16);color:#fff}
-.mpt-history-del:hover{background:rgba(239,68,68,.24);color:#fecaca}
 .mpt-done-copy{display:flex;flex-direction:column;gap:8px;min-width:0}
 .mpt-done-kicker{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mpt-a2)}
 .mpt-done-kicker .mpt-picon{width:12px;height:12px;fill:currentColor}

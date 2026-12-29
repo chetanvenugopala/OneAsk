@@ -11,7 +11,7 @@ OneAsk is a client-brief tool for freelance website developers and small agencie
   - `pixelMorph`: Brief (<1s) mosaic break-apart transition when analysis starts.
   - `beforeAfterSlider`: Draggable glass divider (mouse, touch, and keyboard) comparing the original prompt with the refined brief.
   - `reactiveMosaic`: Subtle cursor proximity glow and typing ripple on the WebGL mosaic background (pauses when off-screen or tab is hidden).
-- **Export & history:** Copy refined Markdown, download as `.md`, and reopen or delete previous briefs stored in `localStorage`.
+- **Export:** Copy refined Markdown or download it as `.md`.
 - **Accessibility & motion:** Visible focus rings, screen-reader labels on pixel headings, readable contrast over animated backgrounds, and full `prefers-reduced-motion` support.
 
 ## Get started
@@ -49,19 +49,6 @@ npm.cmd run backend
 The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API stores SQLite data in `backend/data/oneask.sqlite3` (ignored by Git). Never commit `.env` files or place API keys in frontend code.
 
 ## Backend configuration
-
-| `ONEASK_ADMIN_TOKEN` | Yes | — | Shared Bearer token for developer/owner API routes; must be at least 32 bytes. |
-| `ONEASK_DB_PATH` | No | `backend/data/oneask.sqlite3` | SQLite file path. |
-| `ONEASK_PUBLIC_APP_URL` | No | — | Public frontend base URL used when constructing a client link. |
-| `ONEASK_ALLOWED_ORIGIN` | No | `http://localhost:5173` | Browser origin allowed by CORS. |
-| `ONEASK_FOLLOW_UP_AFTER_HOURS` | No | `72` | Time after the current client question is first served before the backend creates one follow-up draft. |
-| `ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS` | No | `60` | How often the backend checks for overdue unanswered questions. |
-| `HOST` / `PORT` | No | `127.0.0.1:8000` | API bind address and port. |
-| `OPENAI_API_KEY` | No | — | Enables OpenAI-compatible structured extraction. If unset, built-in local text rules extract common, explicitly stated brief details without a provider. |
-| `OPENAI_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
-| `OPENAI_MODEL` | No | `gpt-4o-mini` | Extraction model. |
-
-Without `OPENAI_API_KEY`, built-in rules identify common details such as purpose, audience, pages, features, content, branding, domain/hosting, timeline, integrations, budget, and maintenance. They use the matching source sentence as evidence, leave unmatched fields Missing, and mark explicitly uncertain statements as Assumptions for review. This offline extraction is deliberately conservative, not a general-purpose language model. When a key is configured, the original client message is sent to the configured LLM provider instead. The backend accepts only returned quotes found verbatim in that message; unsupported or invalid quotes leave that checklist item Missing. Provider errors fail brief creation explicitly rather than silently falling back.
 
 | Variable | Required | Default | Purpose |
 |---|---:|---|---|
