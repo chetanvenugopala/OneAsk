@@ -3,6 +3,8 @@
 import * as React from "react"
 import { gsap } from "gsap"
 import { ScrollTrigger } from "gsap/ScrollTrigger"
+import { UI_FEATURES } from "@/config/uiFeatures"
+import { analyzeBriefDetails } from "@/config/briefDetails"
 
 /*
  * Mosaic Prompt Template: a landing page for an app builder you talk to.
@@ -32,9 +34,9 @@ export type MosaicFeature = {
 export type MosaicPlan = {
   name: string
   /** Monthly price in whole currency units. Yearly shows this less `yearlyDiscount`. */
-  price: number
+  price?: number
   blurb: string
-  features: string[]
+  features?: string[]
   cta: string
   featured?: boolean
   badge?: string
@@ -325,6 +327,9 @@ uniform float uTime;
 uniform float uMix;
 uniform vec2 uPtr;
 uniform float uPtrOn;
+uniform float uReactive;
+uniform float uRipple;
+uniform float uRippleOn;
 uniform vec3 uAccent;
 
 float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -348,6 +353,15 @@ vec3 mosaic(vec2 frag){
   vec2 l3 = vec2(ax * 0.5 + 0.62 * cos(t * 0.9 + 2.0), 0.86 + 0.08 * sin(t * 1.1));
   float L = 0.62 * exp(-2.6 * dot(p - l1, p - l1)) + 0.42 * exp(-3.8 * dot(p - l2, p - l2)) + 0.3 * exp(-5.0 * dot(p - l3, p - l3));
   L += uPtrOn * 0.5 * exp(-14.0 * dot(p - uPtr, p - uPtr));
+  if (uReactive > 0.5) {
+    float cursorGlow = uPtrOn * 0.24 * exp(-20.0 * dot(p - uPtr, p - uPtr));
+    L += cursorGlow;
+    vec2 rCenter = vec2(ax * 0.5, 0.36);
+    float rDist = length(p - rCenter);
+    float rRad = 0.08 + uRipple * 0.92;
+    float rRing = exp(-pow((rDist - rRad) * 14.0, 2.0));
+    L += uRippleOn * rRing * 0.20;
+  }
   float n = fbm(p * 3.0 + vec2(t * 1.6, -t * 1.1));
   L *= 0.45 + n;
   float h = hash(id);
@@ -465,8 +479,8 @@ function FMark({ className }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 34 34" aria-hidden="true" focusable="false">
       <rect width="34" height="34" rx="9" fill="#f4f4f5" />
-      <path d="M9 7h17v6H15v4h9v6h-9v5H9Z" fill="#0b0b0d" />
-      <rect x="26" y="23" width="3" height="3" rx=".6" fill="#0b0b0d" />
+      <rect x="8.5" y="9.5" width="12.5" height="15" rx="4.25" fill="none" stroke="#0b0b0d" strokeWidth="5" />
+      <rect x="25.5" y="24" width="3" height="3" rx=".6" fill="#0b0b0d" />
     </svg>
   )
 }
@@ -519,11 +533,13 @@ export default function MosaicPromptTemplate({
   const priceRefs = React.useRef([] as (HTMLSpanElement | null)[])
   const scrollerRef = React.useRef(null as HTMLElement | Window | null)
   const sheetRef = React.useRef(null as HTMLDivElement | null)
-  const mixRef = React.useRef({ a: 0, b: 0, ptr: [0.5, 0.5], ptrOn: 0, dirty: true })
+  const mixRef = React.useRef({ a: 0, b: 0, ptr: [0.5, 0.5], ptrOn: 0, rippleAt: -1e9, dirty: true })
   const prevHeight = React.useRef(0)
   const buildTl = React.useRef(null as gsap.core.Timeline | null)
+  const morphTimer = React.useRef(0)
 
   const [prompt, setPrompt] = React.useState("")
+  const [morphing, setMorphing] = React.useState(false)
   const [platform, setPlatform] = React.useState(0)
   const [model, setModel] = React.useState(0)
   const [menuOpen, setMenuOpen] = React.useState(false)
@@ -539,6 +555,8 @@ export default function MosaicPromptTemplate({
   const [sheet, setSheet] = React.useState(false)
 
   const headWidth = React.useMemo(() => Math.max(...headline.map((l) => layoutPixels(l).width + 1)), [headline])
+  const hasPricing = React.useMemo(() => plans.some((p) => typeof p.price === "number"), [plans])
+  const briefDetails = React.useMemo(() => analyzeBriefDetails(prompt), [prompt])
   const yearlyPrice = (p: number) => Math.round(p * (1 - yearlyDiscount))
 
   /* ---------- navigation ---------- */
@@ -553,6 +571,23 @@ export default function MosaicPromptTemplate({
     },
     [reduced],
   )
+
+  const selectExample = (plan: MosaicPlan) => {
+    if (onPlanSelect) return onPlanSelect(plan, yearly)
+    if (typeof plan.price === "number") return go("home", true)
+    const text = plan.blurb
+    buildTl.current?.kill()
+    setSheet(false)
+    setPhase("idle")
+    setPrompt(text)
+    if (rootRef.current) scrollToEl(scrollerRef.current || window, rootRef.current, !reduced)
+    window.setTimeout(() => {
+      const input = inputRef.current
+      if (!input) return
+      input.focus({ preventScroll: true })
+      input.setSelectionRange(input.value.length, input.value.length)
+    }, reduced ? 0 : 650)
+  }
 
   const getStarted = () => {
     if (onGetStarted) return onGetStarted()
@@ -574,11 +609,30 @@ export default function MosaicPromptTemplate({
     if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
     setBuilt({ name: appNameFrom(text), platform: platforms[platform]?.label || "App", prompt: text })
     setStep(0)
+    if (UI_FEATURES.pixelMorph && !reduced) {
+      window.clearTimeout(morphTimer.current)
+      setMorphing(true)
+      morphTimer.current = window.setTimeout(() => setMorphing(false), 760)
+    }
     setPhase("building")
+  }
+
+  const appendMissingDetail = (insertText: string) => {
+    const prefix = prompt.length === 0 || /\n$/.test(prompt) ? "" : "\n"
+    const next = prompt + prefix + insertText
+    setPrompt(next)
+    window.setTimeout(() => {
+      const input = inputRef.current
+      if (!input) return
+      input.focus({ preventScroll: true })
+      input.setSelectionRange(next.length, next.length)
+    }, 0)
   }
 
   const reset = (keep: boolean) => {
     buildTl.current?.kill()
+    window.clearTimeout(morphTimer.current)
+    setMorphing(false)
     if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
     if (!keep) {
       setPrompt("")
@@ -606,6 +660,8 @@ export default function MosaicPromptTemplate({
       tl.kill()
     }
   }, [phase, reduced])
+
+  React.useEffect(() => () => window.clearTimeout(morphTimer.current), [])
 
   // the card morphs between its three bodies instead of jumping
   useIsoLayoutEffect(() => {
@@ -777,6 +833,9 @@ export default function MosaicPromptTemplate({
       mix: gl.getUniformLocation(prog, "uMix"),
       ptr: gl.getUniformLocation(prog, "uPtr"),
       ptrOn: gl.getUniformLocation(prog, "uPtrOn"),
+      reactive: gl.getUniformLocation(prog, "uReactive"),
+      ripple: gl.getUniformLocation(prog, "uRipple"),
+      rippleOn: gl.getUniformLocation(prog, "uRippleOn"),
       accent: gl.getUniformLocation(prog, "uAccent"),
     }
     gl.uniform3f(U.accent, tone.gl[0], tone.gl[1], tone.gl[2])
@@ -814,11 +873,16 @@ export default function MosaicPromptTemplate({
       if (reduced && !state.dirty) return
       state.dirty = false
       ptrOn += (state.ptrOn - ptrOn) * 0.08
+      const rAge = (now - state.rippleAt) / 1100
+      const rActive = UI_FEATURES.reactiveMosaic && !reduced && rAge >= 0 && rAge < 1
       gl.uniform2f(U.res, w, h)
       gl.uniform1f(U.time, reduced ? 12.0 : (now - t0) / 1000)
       gl.uniform1f(U.mix, state.a + state.b)
       gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1])
       gl.uniform1f(U.ptrOn, reduced ? 0 : ptrOn)
+      gl.uniform1f(U.reactive, UI_FEATURES.reactiveMosaic && !reduced ? 1 : 0)
+      gl.uniform1f(U.ripple, rActive ? rAge : 0)
+      gl.uniform1f(U.rippleOn, rActive ? Math.sin(rAge * Math.PI) * (1 - rAge * 0.4) : 0)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
     raf = requestAnimationFrame(frame)
@@ -868,7 +932,7 @@ export default function MosaicPromptTemplate({
 
       // the sky re-tiles into the next section's shader as it arrives
       ScrollTrigger.create({
-        trigger: featuresEl,
+        trigger: pricingEl,
         scroller,
         start: "top 85%",
         end: "top 20%",
@@ -879,7 +943,7 @@ export default function MosaicPromptTemplate({
         },
       })
       ScrollTrigger.create({
-        trigger: pricingEl,
+        trigger: featuresEl,
         scroller,
         start: "top 85%",
         end: "top 20%",
@@ -911,8 +975,8 @@ export default function MosaicPromptTemplate({
           },
         })
       mark("home", hero)
-      mark("features", featuresEl)
       mark("pricing", pricingEl)
+      mark("features", featuresEl)
 
       const heroPx = q(".mpt-hero .mpt-px") as Element[]
       const heroGlyphs = q(".mpt-hero .mpt-glyph") as Element[]
@@ -1143,7 +1207,7 @@ export default function MosaicPromptTemplate({
     }
     const tweens = plans.map((p, i) => {
       const el = priceRefs.current[i]
-      if (!el) return null
+      if (!el || typeof p.price !== "number") return null
       const to = yearly ? yearlyPrice(p.price) : p.price
       const from = yearly ? p.price : yearlyPrice(p.price)
       if (reduced) {
@@ -1176,11 +1240,11 @@ export default function MosaicPromptTemplate({
 
   const navLinks = (
     <>
+      <button type="button" className="mpt-link" data-nav="pricing" aria-current={active === "pricing" ? "true" : undefined} onClick={() => go("pricing")}>
+        Examples
+      </button>
       <button type="button" className="mpt-link" data-nav="features" aria-current={active === "features" ? "true" : undefined} onClick={() => go("features")}>
         Features
-      </button>
-      <button type="button" className="mpt-link" data-nav="pricing" aria-current={active === "pricing" ? "true" : undefined} onClick={() => go("pricing")}>
-        Pricing
       </button>
     </>
   )
@@ -1253,6 +1317,29 @@ export default function MosaicPromptTemplate({
               aria-label="Describe your app"
             >
               <span className="mpt-sheen" aria-hidden="true" />
+              {UI_FEATURES.pixelMorph && morphing && (
+                <span className="mpt-morph" aria-hidden="true">
+                  {Array.from({ length: 48 }).map((_, i) => {
+                    const col = i % 16
+                    const row = Math.floor(i / 16)
+                    const seed = (i * 37 + 13) % 100
+                    const dx = ((col - 7.5) * 3.5 + (seed % 11) - 5).toFixed(1)
+                    const dy = ((row - 1) * 14 + ((seed * 7) % 15) - 7).toFixed(1)
+                    const delay = ((col * 12 + row * 24) % 140)
+                    return (
+                      <i
+                        key={i}
+                        data-tone={i % 4}
+                        style={{
+                          ["--dx" as string]: `${dx}px`,
+                          ["--dy" as string]: `${dy}px`,
+                          ["--dl" as string]: `${delay}ms`,
+                        } as React.CSSProperties}
+                      />
+                    )
+                  })}
+                </span>
+              )}
               {phase === "idle" && (
                 <>
                   <div className="mpt-field mpt-enter">
@@ -1265,7 +1352,10 @@ export default function MosaicPromptTemplate({
                       className="mpt-input"
                       rows={2}
                       value={prompt}
-                      onChange={(e) => setPrompt(e.target.value)}
+                      onChange={(e) => {
+                        setPrompt(e.target.value)
+                        if (UI_FEATURES.reactiveMosaic && !reduced) mixRef.current.rippleAt = performance.now()
+                      }}
                       onFocus={() => setFocused(true)}
                       onBlur={() => setFocused(false)}
                       onKeyDown={(e) => {
@@ -1451,14 +1541,119 @@ export default function MosaicPromptTemplate({
                 </div>
               )}
             </form>
+            {UI_FEATURES.vaguenessMeter && phase === "idle" && prompt.trim().length > 0 && (
+              <div
+                className="mpt-meter"
+                role="meter"
+                aria-label="Prompt clarity"
+                aria-valuemin={0}
+                aria-valuemax={briefDetails.total}
+                aria-valuenow={briefDetails.score}
+                aria-valuetext={`${briefDetails.label} (${briefDetails.score} of ${briefDetails.total} details)`}
+                data-level={briefDetails.label === "Clear" ? "clear" : briefDetails.label === "Getting there" ? "mid" : "vague"}
+              >
+                <span className="mpt-meter-bar" aria-hidden="true">
+                  {Array.from({ length: briefDetails.total }).map((_, i) => (
+                    <i key={i} data-filled={i < briefDetails.score ? "true" : "false"} />
+                  ))}
+                </span>
+                <span className="mpt-meter-label">{briefDetails.label}</span>
+              </div>
+            )}
+            {UI_FEATURES.missingInfoChips && phase === "idle" && prompt.trim().length > 0 && briefDetails.missing.length > 0 && (
+              <div className="mpt-missing-chips" role="group" aria-label="Add missing brief details">
+                {briefDetails.missing.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className="mpt-missing-chip"
+                    onClick={() => appendMissingDetail(item.insertText)}
+                  >
+                    + {item.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <p className="mpt-hint">
-              <kbd>Enter</kbd> to build <span aria-hidden="true">/</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line
+              <kbd>Enter</kbd> to analyze <span aria-hidden="true">/</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> for new brief
             </p>
           </div>
 
-          <button type="button" className="mpt-cue" onClick={() => go("features")} aria-label="Scroll to features">
+          <button type="button" className="mpt-cue" onClick={() => go("pricing")} aria-label="Scroll to examples">
             <PixelIcon name="down" />
           </button>
+        </section>
+
+        <section ref={pricingRef} className="mpt-section mpt-pricing" aria-labelledby={ids.price}>
+          <div className="mpt-inner">
+            <div className="mpt-sec-head">
+              <span className="mpt-kicker">
+                <i /> Examples
+              </span>
+              <h2 id={ids.price} className="mpt-h2">
+                <span className="mpt-sr">{pricingTitle}</span>
+                <PixelText text={pricingTitle} className="mpt-sec-title" />
+              </h2>
+              <p className="mpt-lede">{pricingLede}</p>
+              {hasPricing && (
+                <div className="mpt-cycle" role="group" aria-label="Billing cycle" data-yearly={yearly ? "true" : "false"}>
+                  <span className="mpt-cycle-pill" aria-hidden="true" />
+                  <button type="button" aria-pressed={!yearly} onClick={() => setYearly(false)}>
+                    Monthly
+                  </button>
+                  <button type="button" aria-pressed={yearly} onClick={() => setYearly(true)}>
+                    Yearly <em>-{Math.round(yearlyDiscount * 100)}%</em>
+                  </button>
+                </div>
+              )}
+            </div>
+            <ul className="mpt-plans">
+              {plans.map((p, i) => (
+                <li
+                  key={p.name}
+                  className="mpt-plan mpt-glass"
+                  data-featured={p.featured ? "true" : undefined}
+                  onPointerMove={tilt}
+                  onPointerLeave={untilt}
+                >
+                  <div className="mpt-plan-head">
+                    <h3>{p.name}</h3>
+                    {p.badge && <span className="mpt-badge">{p.badge}</span>}
+                  </div>
+                  <p className="mpt-plan-blurb">{typeof p.price === "number" ? p.blurb : <>&ldquo;{p.blurb}&rdquo;</>}</p>
+                  {typeof p.price === "number" && (
+                    <p className="mpt-price">
+                      <span
+                        ref={(el) => {
+                          priceRefs.current[i] = el
+                        }}
+                        className="mpt-price-num"
+                      >
+                        {money(p.price, currency)}
+                      </span>
+                      <span className="mpt-price-per">
+                        / month
+                        <small>{p.price === 0 ? "free forever" : yearly ? "billed yearly" : "billed monthly"}</small>
+                      </span>
+                    </p>
+                  )}
+                  <button type="button" className={p.featured ? "mpt-solid mpt-plan-cta" : "mpt-ghost mpt-plan-cta"} onClick={() => selectExample(p)}>
+                    {p.cta}
+                  </button>
+                  {p.features && p.features.length > 0 && (
+                    <ul className="mpt-plan-list">
+                      {p.features.map((f) => (
+                        <li key={f}>
+                          <PixelIcon name="check" />
+                          <span>{f}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         </section>
 
         <section ref={featuresRef} className="mpt-section mpt-features" aria-labelledby={ids.feat}>
@@ -1489,72 +1684,6 @@ export default function MosaicPromptTemplate({
             </ul>
           </div>
         </section>
-
-        <section ref={pricingRef} className="mpt-section mpt-pricing" aria-labelledby={ids.price}>
-          <div className="mpt-inner">
-            <div className="mpt-sec-head">
-              <span className="mpt-kicker">
-                <i /> Pricing
-              </span>
-              <h2 id={ids.price} className="mpt-h2">
-                <span className="mpt-sr">{pricingTitle}</span>
-                <PixelText text={pricingTitle} className="mpt-sec-title" />
-              </h2>
-              <p className="mpt-lede">{pricingLede}</p>
-              <div className="mpt-cycle" role="group" aria-label="Billing cycle" data-yearly={yearly ? "true" : "false"}>
-                <span className="mpt-cycle-pill" aria-hidden="true" />
-                <button type="button" aria-pressed={!yearly} onClick={() => setYearly(false)}>
-                  Monthly
-                </button>
-                <button type="button" aria-pressed={yearly} onClick={() => setYearly(true)}>
-                  Yearly <em>-{Math.round(yearlyDiscount * 100)}%</em>
-                </button>
-              </div>
-            </div>
-            <ul className="mpt-plans">
-              {plans.map((p, i) => (
-                <li
-                  key={p.name}
-                  className="mpt-plan mpt-glass"
-                  data-featured={p.featured ? "true" : undefined}
-                  onPointerMove={tilt}
-                  onPointerLeave={untilt}
-                >
-                  <div className="mpt-plan-head">
-                    <h3>{p.name}</h3>
-                    {p.badge && <span className="mpt-badge">{p.badge}</span>}
-                  </div>
-                  <p className="mpt-plan-blurb">{p.blurb}</p>
-                  <p className="mpt-price">
-                    <span
-                      ref={(el) => {
-                        priceRefs.current[i] = el
-                      }}
-                      className="mpt-price-num"
-                    >
-                      {money(p.price, currency)}
-                    </span>
-                    <span className="mpt-price-per">
-                      / month
-                      <small>{p.price === 0 ? "free forever" : yearly ? "billed yearly" : "billed monthly"}</small>
-                    </span>
-                  </p>
-                  <button type="button" className={p.featured ? "mpt-solid mpt-plan-cta" : "mpt-ghost mpt-plan-cta"} onClick={() => (onPlanSelect ? onPlanSelect(p, yearly) : go("home", true))}>
-                    {p.cta}
-                  </button>
-                  <ul className="mpt-plan-list">
-                    {p.features.map((f) => (
-                      <li key={f}>
-                        <PixelIcon name="check" />
-                        <span>{f}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
       </main>
 
       <footer className="mpt-foot">
@@ -1568,11 +1697,11 @@ export default function MosaicPromptTemplate({
               {footerNote}
             </span>
             <span className="mpt-foot-links">
+              <button type="button" onClick={() => go("pricing")}>
+                Examples
+              </button>
               <button type="button" onClick={() => go("features")}>
                 Features
-              </button>
-              <button type="button" onClick={() => go("pricing")}>
-                Pricing
               </button>
               <button type="button" onClick={() => go("home", true)}>
                 Back to top
@@ -1680,6 +1809,26 @@ const MPT_CSS = `
 .mpt-send:active{transform:scale(.94)}
 .mpt-hint{font-size:12px;color:var(--mpt-mute);letter-spacing:.01em;text-shadow:0 1px 8px rgba(0,0,0,.8)}
 .mpt-hint kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:5px;background:rgba(20,20,24,.7);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);color:#e2e2e7}
+.mpt-missing-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;width:100%}
+.mpt-missing-chip{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;color:#d8d8e0;background:rgba(32,32,36,.52);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16),0 4px 14px rgba(0,0,0,.28);transition:color .2s,background .2s,box-shadow .2s,transform .2s}
+.mpt-missing-chip:hover{color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(169,220,255,.45),0 6px 18px rgba(0,0,0,.32)}
+.mpt-missing-chip:active{transform:scale(.96)}
+.mpt-meter{display:inline-flex;align-items:center;gap:10px;padding:5px 11px;border-radius:999px;background:rgba(20,20,24,.46);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.12);font-size:11.5px;font-weight:550;letter-spacing:.02em;color:var(--mpt-mute);text-shadow:0 1px 6px rgba(0,0,0,.6)}
+.mpt-meter-bar{display:inline-flex;align-items:center;gap:4px}
+.mpt-meter-bar i{display:block;width:20px;height:5px;border-radius:1.5px;background:rgba(255,255,255,.14);transition:background-color .35s ease,box-shadow .35s ease,transform .35s cubic-bezier(.16,1,.3,1)}
+.mpt-meter-bar i[data-filled="true"]{background:var(--mpt-a2);box-shadow:0 0 8px var(--mpt-glow)}
+.mpt-meter[data-level="vague"] .mpt-meter-bar i[data-filled="true"]{background:#f4b860;box-shadow:0 0 8px rgba(244,184,96,.38)}
+.mpt-meter[data-level="vague"] .mpt-meter-label{color:#f4d3a1}
+.mpt-meter[data-level="mid"] .mpt-meter-label{color:var(--mpt-a2)}
+.mpt-meter[data-level="clear"] .mpt-meter-bar i[data-filled="true"]{background:var(--mpt-a1);box-shadow:0 0 10px var(--mpt-glow)}
+.mpt-meter[data-level="clear"] .mpt-meter-label{color:#fff}
+.mpt-morph{position:absolute;inset:18px 20px auto 22px;height:66px;display:grid;grid-template-columns:repeat(16,minmax(0,1fr));grid-template-rows:repeat(3,1fr);gap:5px;pointer-events:none;z-index:4;overflow:hidden}
+.mpt-morph i{display:block;border-radius:3px;background:rgba(169,220,255,.55);will-change:transform,opacity;animation:mpt-morph-burst .62s cubic-bezier(.16,1,.3,1) var(--dl,0ms) forwards}
+.mpt-morph i[data-tone="0"]{background:rgba(232,246,255,.72)}
+.mpt-morph i[data-tone="1"]{background:rgba(169,220,255,.62)}
+.mpt-morph i[data-tone="2"]{background:rgba(153,178,220,.48)}
+.mpt-morph i[data-tone="3"]{background:rgba(245,224,199,.45)}
+@keyframes mpt-morph-burst{0%{opacity:.95;transform:translate3d(0,0,0) scale(1)}45%{opacity:.78;transform:translate3d(calc(var(--dx,0px) * .5),calc(var(--dy,0px) * .5),0) scale(.86)}100%{opacity:0;transform:translate3d(var(--dx,0px),var(--dy,0px),0) scale(.25)}}
 
 .mpt-build{display:flex;flex-direction:column;gap:14px;padding:2px 6px 0 0}
 .mpt-build-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
@@ -1731,7 +1880,7 @@ const MPT_CSS = `
 @keyframes mpt-bob{50%{transform:translateY(5px)}}
 
 .mpt-section{position:relative;z-index:1;padding:clamp(96px,16svh,170px) clamp(16px,4vw,40px)}
-.mpt-features{padding-bottom:clamp(56px,9svh,110px)}
+.mpt-pricing{padding-bottom:clamp(56px,9svh,110px)}
 .mpt-inner{width:min(1140px,100%);margin:0 auto;container-type:inline-size}
 .mpt-sec-head{display:flex;flex-direction:column;align-items:center;text-align:center;gap:18px;margin-bottom:clamp(44px,7svh,72px)}
 .mpt-kicker{display:inline-flex;align-items:center;gap:8px;height:28px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#d8d8dd;background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}

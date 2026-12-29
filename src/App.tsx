@@ -30,12 +30,28 @@ export default function Demo() {
       featuresTitle="Clarity before build"
       featuresLede="OneAsk helps freelance developers and small agencies replace guesswork with a shared, reviewable brief."
       plans={[
-        { name: "Solo", price: 0, blurb: "For a developer turning a first request into a clear next step.", features: ["Raw request to brief", "Deliverables checklist", "Prioritised questions"], cta: "Try OneAsk" },
-        { name: "Studio", price: 19, blurb: "For small agencies handling several client conversations at once.", features: ["Everything in Solo", "Private client links", "Follow-up drafts", "Review and approval flow"], cta: "Use with clients", featured: true, badge: "For small teams" },
-        { name: "Team", price: 49, blurb: "For teams that want a consistent discovery process.", features: ["Everything in Studio", "Shared briefs", "Team responsibilities", "Client-ready handoff"], cta: "Bring the team" },
+        {
+          name: "Portfolio website",
+          badge: "Freelance",
+          blurb: "Hey, I need a portfolio website for my photography. Something clean and modern. I want people to be able to see my work and contact me. Can you do it in two weeks?",
+          cta: "Try this prompt",
+        },
+        {
+          name: "Online store",
+          badge: "Small business",
+          blurb: "We run a small bakery and want to start taking orders online. Customers should pick items, choose a pickup time and pay. We're not sure about the budget yet.",
+          cta: "Try this prompt",
+          featured: true,
+        },
+        {
+          name: "App redesign",
+          badge: "Product team",
+          blurb: "Our app feels outdated and users keep dropping off during signup. We want a redesign, but we can't break anything for existing users. What would you need from us?",
+          cta: "Try this prompt",
+        },
       ]}
-      pricingTitle="A calmer first conversation"
-      pricingLede="Start with the request you already have. Bring structure to the next question."
+      pricingTitle="Start with a messy request"
+      pricingLede="Pick an example and watch it become a clear brief."
       currency=""
       footerNote="Clear briefs. Better builds."
     />
