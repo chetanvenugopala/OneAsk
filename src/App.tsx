@@ -74,6 +74,9 @@ export default function Demo() {
         "Need a website for my bakery, should look good, need it soon...",
         "We need a booking site for our yoga studio, but are not sure what pages...",
         "Can you make a simple site for our new service and help us figure out the details...",
+        "I need a mobile app for dog grooming appointments, reminders, and online deposits.",
+        "Help me build a membership site for a neighborhood art club with events and member profiles.",
+        "We need a home-repair booking site with service areas, quote requests, and a way to track jobs.",
       ]}
       platforms={[
         { label: "Client brief", icon: "window" },

@@ -550,6 +550,7 @@ export default function MosaicPromptTemplate({
 
   const rootRef = React.useRef(null as HTMLDivElement | null)
   const skyRef = React.useRef(null as HTMLDivElement | null)
+  const cursorRef = React.useRef(null as HTMLDivElement | null)
   const headerRef = React.useRef(null as HTMLElement | null)
   const heroRef = React.useRef(null as HTMLElement | null)
   const featuresRef = React.useRef(null as HTMLElement | null)
@@ -1158,6 +1159,46 @@ export default function MosaicPromptTemplate({
     }
   }, [reduced, tone])
 
+  React.useEffect(() => {
+    const root = rootRef.current
+    const cursor = cursorRef.current
+    if (!root || !cursor || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return
+
+    const hide = () => {
+      cursor.dataset.visible = "false"
+      root.removeAttribute("data-cursor-active")
+    }
+    const move = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse") {
+        hide()
+        return
+      }
+
+      cursor.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0) translate(-50%, -50%)`
+      cursor.dataset.visible = "true"
+      root.dataset.cursorActive = "true"
+      const target = event.target instanceof Element ? event.target : null
+      cursor.dataset.interactive = target?.closest("a,button,input,textarea,[role='button'],[role='slider']") ? "true" : "false"
+    }
+    const press = () => {
+      cursor.dataset.pressed = "true"
+    }
+    const release = () => {
+      cursor.dataset.pressed = "false"
+    }
+
+    root.addEventListener("pointermove", move)
+    root.addEventListener("pointerleave", hide)
+    root.addEventListener("pointerdown", press)
+    window.addEventListener("pointerup", release)
+    return () => {
+      root.removeEventListener("pointermove", move)
+      root.removeEventListener("pointerleave", hide)
+      root.removeEventListener("pointerdown", press)
+      window.removeEventListener("pointerup", release)
+    }
+  }, [])
+
   /* ---------- choreography ---------- */
 
   useIsoLayoutEffect(() => {
@@ -1498,6 +1539,11 @@ export default function MosaicPromptTemplate({
   return (
     <div ref={rootRef} className={"mpt-root" + (className ? " " + className : "")} style={rootStyle} data-motion={reduced ? "reduced" : "full"}>
       <style>{MPT_CSS}</style>
+
+      <div ref={cursorRef} className="mpt-cursor" aria-hidden="true">
+        <span className="mpt-cursor-ring" />
+        <span className="mpt-cursor-core" />
+      </div>
 
       <div ref={skyRef} className="mpt-sky" aria-hidden="true">
         <div className="mpt-grain" />
@@ -2033,6 +2079,18 @@ const MPT_CSS = `
 .mpt-root :where(ul,ol){list-style:none}
 .mpt-root :where(button,textarea,a,input,[role="slider"]):focus-visible{outline:2px solid var(--mpt-a2);outline-offset:3px;border-radius:8px}
 .mpt-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:38px;height:38px;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity .16s ease}
+.mpt-cursor[data-visible="true"]{opacity:1}
+.mpt-root[data-cursor-active="true"],.mpt-root[data-cursor-active="true"] *{cursor:none!important}
+.mpt-cursor-ring{position:absolute;inset:0;border:1px solid rgba(255,255,255,.8);border-radius:50%;background:rgba(255,255,255,.025);box-shadow:0 0 18px var(--mpt-glow),inset 0 0 12px rgba(255,255,255,.08);transition:transform .22s cubic-bezier(.16,1,.3,1),background .22s ease,border-color .22s ease}
+.mpt-cursor-ring:before,.mpt-cursor-ring:after{content:"";position:absolute;width:4px;height:4px;border-radius:1px;background:var(--mpt-a2);box-shadow:0 0 9px var(--mpt-glow)}
+.mpt-cursor-ring:before{left:50%;top:-2px;transform:translateX(-50%)}
+.mpt-cursor-ring:after{left:50%;bottom:-2px;transform:translateX(-50%)}
+.mpt-cursor-core{position:absolute;left:50%;top:50%;width:5px;height:5px;border-radius:50%;background:var(--mpt-a2);box-shadow:0 0 12px var(--mpt-glow);transform:translate(-50%,-50%);transition:transform .22s cubic-bezier(.16,1,.3,1)}
+.mpt-cursor[data-interactive="true"] .mpt-cursor-ring{transform:scale(1.32);border-color:var(--mpt-a2);background:rgba(255,255,255,.08)}
+.mpt-cursor[data-interactive="true"] .mpt-cursor-core{transform:translate(-50%,-50%) scale(.6)}
+.mpt-cursor[data-pressed="true"] .mpt-cursor-ring{transform:scale(.82)}
+.mpt-root[data-motion="reduced"] .mpt-cursor-ring,.mpt-root[data-motion="reduced"] .mpt-cursor-core{transition:none}
 
 .mpt-sky{position:sticky;top:0;height:var(--mpt-h);margin-bottom:calc(var(--mpt-h) * -1);z-index:0;overflow:hidden;background:radial-gradient(60% 50% at 50% 55%,#2a2b33,transparent 70%),radial-gradient(80% 60% at 80% 120%,#2b1b2b,transparent 70%),#050506}
 .mpt-canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity 1.2s ease}
