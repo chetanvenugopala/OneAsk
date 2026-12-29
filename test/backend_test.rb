@@ -5,6 +5,7 @@ require "tmpdir"
 require "webrick"
 require_relative "../backend/oneask"
 require_relative "../backend/http_server"
+require_relative "../backend/vercel_handler"
 
 class OneAskBackendTest < Minitest::Test
   ADMIN = "test-admin-token-that-is-long-enough-for-a-real-secret"
@@ -54,6 +55,28 @@ class OneAskBackendTest < Minitest::Test
     status, payload = json_response(request("GET", "/api/briefs", authenticated: false))
     assert_equal 401, status
     assert_equal "unauthorized", payload.dig("error", "code")
+  end
+
+  def test_vercel_handler_adapts_requests_to_the_public_brief_api
+    handler = OneAsk::VercelHandler.build("/api/public/briefs", app: @app)
+    request = Struct.new(:request_method, :header, :body).new(
+      "POST",
+      { "content-type" => ["application/json"], "x-forwarded-for" => ["198.51.100.22"] },
+      JSON.generate(source_text: SOURCE)
+    )
+    response = Struct.new(:status, :headers, :body) do
+      def []=(key, value)
+        headers[key] = value
+      end
+    end.new(nil, {}, nil)
+
+    handler.call(request, response)
+    payload = JSON.parse(response.body)
+
+    assert_equal 201, response.status
+    assert_equal SOURCE, payload.dig("brief", "source_text")
+    assert_equal 7, payload.fetch("deliverables").length
+    assert_equal "application/json; charset=utf-8", response.headers["Content-Type"]
   end
 
   def test_public_brief_creation_extracts_without_admin_credentials
