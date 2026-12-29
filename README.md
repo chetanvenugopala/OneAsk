@@ -19,7 +19,7 @@ OneAsk is a client-brief tool for freelance website developers and small agencie
 Requirements: **Node.js 20+** (`npm`), plus **Ruby with Bundler** if running the backend API.
 
 ```sh
-npm ci
+npm ci  
 bundle install
 npm run dev
 ```
