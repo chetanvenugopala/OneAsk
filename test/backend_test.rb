@@ -56,6 +56,57 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "unauthorized", payload.dig("error", "code")
   end
 
+  def test_public_brief_creation_extracts_without_admin_credentials
+    status, payload = json_response(@app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: SOURCE), "127.0.0.1"
+    ))
+
+    assert_equal 201, status
+    assert_equal "confirmed", payload.dig("brief", "items").find { |item| item["key"] == "purpose" }["status"]
+    assert_equal SOURCE, payload.dig("brief", "source_text")
+    assert_equal 7, payload.fetch("deliverables").length
+    assert_equal "Approved project requirements", payload.dig("deliverables", 0, "title")
+    assert_equal 401, request("GET", "/api/briefs", authenticated: false)[0]
+  end
+
+  def test_public_brief_marks_may_need_language_as_an_assumption
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "local.sqlite3"),
+      admin_token: ADMIN
+    )
+    status, payload = json_response(app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: "We may need Shopify."), "127.0.0.1"
+    ))
+
+    integration = payload.dig("brief", "items").find { |item| item["key"] == "integrations" }
+    assert_equal 201, status
+    assert_equal "assumption", integration["status"]
+  end
+
+  def test_public_brief_creation_is_rate_limited_per_client_address
+    5.times do
+      status, = @app.call(
+        "POST", "/api/public/briefs", {},
+        JSON.generate(source_text: SOURCE), "192.0.2.10"
+      )
+      assert_equal 201, status
+    end
+
+    status, payload = json_response(@app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: SOURCE), "192.0.2.10"
+    ))
+
+    assert_equal 429, status
+    assert_equal "public_brief_rate_limited", payload.dig("error", "code")
+    assert_equal 201, @app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: SOURCE), "192.0.2.11"
+    )[0]
+  end
+
   def test_http_server_rejects_oversized_bodies_while_reading_them
     server = OneAsk::HTTPServer.new(
       BindAddress: "127.0.0.1",
@@ -156,6 +207,8 @@ class OneAskBackendTest < Minitest::Test
     end
     assert_equal "assumption", items.fetch("audience")["status"]
     assert_equal "confirmed", items.fetch("purpose")["status"]
+    assert_equal "Visitors should book cake tastings.", items.fetch("features")["evidence_quote"]
+    assert_equal "Launch in six weeks.", items.fetch("timeline")["evidence_quote"]
   ensure
     previous_api_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_api_key
   end

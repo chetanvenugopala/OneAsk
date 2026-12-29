@@ -21,8 +21,8 @@ import { formatBriefMarkdown, refinePrompt, type RefinedBrief } from "@/lib/refi
  * load, step aside from the pointer, and scatter glyph by glyph as you
  * scroll away. The composer works: a typing placeholder, platform chips, a
  * model menu, attachments and a send button that morphs the card into a
- * build log and then into a preview of the app it "made". Nothing is
- * generated; `onSubmit` hands you the prompt.
+ * build log and then into a result. When supplied, `onSubmit` can generate
+ * that result; otherwise the template retains its animated demo preview.
  */
 
 export type MosaicIcon = "spark" | "eye" | "code" | "chat" | "phone" | "rocket" | "window" | "bars" | "game" | "bolt"
@@ -56,6 +56,32 @@ export type MosaicSubmit = {
   platform: string
   model: string
   files: string[]
+  signal?: AbortSignal
+}
+
+export type MosaicBriefItem = {
+  key: string
+  label: string
+  question: string
+  status: "confirmed" | "assumption" | "missing"
+  value: string | null
+  evidence_quote: string | null
+  approved: boolean
+}
+
+export type MosaicDeliverable = {
+  key: string
+  title: string
+  done: boolean
+}
+
+export type MosaicBrief = {
+  id: string
+  status: string
+  source_text: string
+  items: MosaicBriefItem[]
+  next_question: MosaicBriefItem | null
+  deliverables: MosaicDeliverable[]
 }
 
 export interface MosaicPromptTemplateProps {
@@ -81,8 +107,8 @@ export interface MosaicPromptTemplateProps {
   accent?: MosaicAccent
   /** Height of one screen of the page. Must be a definite length. */
   height?: string
-  /** Called with the prompt when the composer is sent. The build log that follows is a demo. */
-  onSubmit?: (submission: MosaicSubmit) => void
+  /** Called with the prompt when the composer is sent. Return its extracted brief to show the results. */
+  onSubmit?: (submission: MosaicSubmit) => Promise<MosaicBrief> | MosaicBrief
   /** Get Started and the logo. Defaults to scrolling home and focusing the composer. */
   onGetStarted?: () => void
   /** A pricing button. Defaults to scrolling home and focusing the composer. */
@@ -543,6 +569,7 @@ export default function MosaicPromptTemplate({
   const buildTl = React.useRef(null as gsap.core.Timeline | null)
   const morphTimer = React.useRef(0)
   const abortRef = React.useRef(null as AbortController | null)
+  const submitControllerRef = React.useRef(null as AbortController | null)
 
   const [prompt, setPrompt] = React.useState("")
   const [morphing, setMorphing] = React.useState(false)
@@ -557,6 +584,8 @@ export default function MosaicPromptTemplate({
   const [files, setFiles] = React.useState([] as string[])
   const [step, setStep] = React.useState(0)
   const [built, setBuilt] = React.useState({ name: "", platform: "", prompt: "" })
+  const [brief, setBrief] = React.useState(null as MosaicBrief | null)
+  const [submitError, setSubmitError] = React.useState("")
   const [typed, setTyped] = React.useState("")
   const [focused, setFocused] = React.useState(false)
   const [nudge, setNudge] = React.useState(false)
@@ -568,6 +597,23 @@ export default function MosaicPromptTemplate({
   const hasPricing = React.useMemo(() => plans.some((p) => typeof p.price === "number"), [plans])
   const briefDetails = React.useMemo(() => analyzeBriefDetails(prompt), [prompt])
   const yearlyPrice = (p: number) => Math.round(p * (1 - yearlyDiscount))
+  const completedStepOutputs = React.useMemo(() => {
+    if (!brief) return []
+    const confirmed = brief.items.filter((item) => item.status === "confirmed")
+    const assumptions = brief.items.filter((item) => item.status === "assumption")
+    const missing = brief.items.filter((item) => item.status === "missing")
+    const formatItems = (items: MosaicBriefItem[]) => items
+      .map((item) => `${item.label}: ${item.value || item.evidence_quote || item.question}`)
+      .join("\n")
+
+    return [
+      brief.source_text,
+      confirmed.length ? formatItems(confirmed) : "No details were explicitly confirmed.",
+      assumptions.length ? formatItems(assumptions) : "No assumptions need approval.",
+      brief.deliverables.map((item) => item.title).join("\n"),
+      missing.length ? missing.map((item) => item.question).join("\n") : "No follow-up questions are currently missing.",
+    ]
+  }, [brief])
 
   /* ---------- navigation ---------- */
 
@@ -669,27 +715,31 @@ export default function MosaicPromptTemplate({
     refinePrompt(text, { signal: controller.signal })
       .then((res) => {
         if (controller.signal.aborted) return
-        buildTl.current?.kill()
-        if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
+        if (!onSubmit) buildTl.current?.kill()
+        if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
         setBuilt((prev) => ({ ...prev, prompt: res.original }))
         setRefined(res.result)
-        setStep(BUILD_STEPS.length)
-        setPhase("done")
+        if (!onSubmit) {
+          setStep(BUILD_STEPS.length)
+          setPhase("done")
+        }
       })
       .catch((err) => {
         if (controller.signal.aborted) return
         if ((err as { name?: string })?.name === "AbortError") return
-        buildTl.current?.kill()
-        window.clearTimeout(morphTimer.current)
-        setMorphing(false)
-        if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
         setRefineFailed(true)
-        setPhase("idle")
-        window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 30)
+        if (!onSubmit) {
+          buildTl.current?.kill()
+          window.clearTimeout(morphTimer.current)
+          setMorphing(false)
+          if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
+          setPhase("idle")
+          window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 30)
+        }
       })
   }
 
-  const submit = (e?: { preventDefault: () => void }) => {
+  const submit = async (e?: { preventDefault: () => void }) => {
     if (e) e.preventDefault()
     const text = prompt.trim()
     if (!text) {
@@ -700,8 +750,44 @@ export default function MosaicPromptTemplate({
       return
     }
     setEmptyError(false)
-    onSubmit?.({ prompt: text, platform: platforms[platform]?.label || "", model: models[model] || "", files })
+    setSubmitError("")
+    setBrief(null)
     runRefinement(text)
+    if (!onSubmit) return
+
+    submitControllerRef.current?.abort()
+    const controller = new AbortController()
+    submitControllerRef.current = controller
+    try {
+      const [extracted] = await Promise.all([
+        onSubmit({
+          prompt: text,
+          platform: platforms[platform]?.label || "",
+          model: models[model] || "",
+          files,
+          signal: controller.signal,
+        }),
+        new Promise<void>((resolve) => {
+          window.setTimeout(resolve, BUILD_STEPS.length * (reduced ? 350 : 720) + 100)
+        }),
+      ])
+      if (!controller.signal.aborted) {
+        if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
+        setStep(BUILD_STEPS.length)
+        setBrief(extracted)
+        setPhase("done")
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        abortRef.current?.abort()
+        if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
+        setSubmitError(error instanceof Error ? error.message : "The brief could not be created. Please try again.")
+        setPhase("idle")
+        inputRef.current?.focus()
+      }
+    } finally {
+      if (submitControllerRef.current === controller) submitControllerRef.current = null
+    }
   }
 
   const appendMissingDetail = (insertText: string) => {
@@ -721,9 +807,14 @@ export default function MosaicPromptTemplate({
     abortRef.current = null
     buildTl.current?.kill()
     window.clearTimeout(morphTimer.current)
+    submitControllerRef.current?.abort()
+    submitControllerRef.current = null
     setMorphing(false)
     setRefineFailed(false)
-    if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
+    setEmptyError(false)
+    setBrief(null)
+    setSubmitError("")
+    if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
     if (!keep) {
       setPrompt("")
       setFiles([])
@@ -733,15 +824,34 @@ export default function MosaicPromptTemplate({
     window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 30)
   }
 
-  // the build log: one step at a time, then the preview (only auto-completes in standalone demo mode)
+  const resizeInput = React.useCallback(() => {
+    const input = inputRef.current
+    if (!input) return
+
+    input.style.height = "auto"
+    const maxHeight = Math.min(window.innerHeight * 0.6, 480)
+    input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`
+    input.style.overflowY = input.scrollHeight > maxHeight ? "auto" : "hidden"
+  }, [])
+
+  useIsoLayoutEffect(() => {
+    resizeInput()
+  }, [prompt, phase, resizeInput])
+
+  React.useEffect(() => {
+    window.addEventListener("resize", resizeInput)
+    return () => window.removeEventListener("resize", resizeInput)
+  }, [resizeInput])
+
+  // the build log: show each stage before replacing it with the result
   React.useEffect(() => {
     if (phase !== "building") return
     const tl = gsap.timeline()
     BUILD_STEPS.forEach((_, i) => {
-      if (enableRefinement && i === BUILD_STEPS.length - 1) return
+      if (enableRefinement && !onSubmit && i === BUILD_STEPS.length - 1) return
       tl.call(() => setStep(i + 1), undefined, (i + 1) * (reduced ? 0.35 : 0.72))
     })
-    if (!enableRefinement) {
+    if (!enableRefinement && !onSubmit) {
       tl.call(
         () => {
           if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
@@ -755,11 +865,12 @@ export default function MosaicPromptTemplate({
     return () => {
       tl.kill()
     }
-  }, [phase, reduced, enableRefinement])
+  }, [phase, reduced, enableRefinement, onSubmit])
 
   React.useEffect(() => () => {
     window.clearTimeout(morphTimer.current)
     abortRef.current?.abort()
+    submitControllerRef.current?.abort()
   }, [])
 
   // the card morphs between its three bodies instead of jumping
@@ -768,13 +879,17 @@ export default function MosaicPromptTemplate({
     if (!card || !prevHeight.current) return
     const from = prevHeight.current
     prevHeight.current = 0
-    if (reduced) return
+    if (reduced) {
+      card.style.removeProperty("height")
+      return
+    }
     const kids = card.querySelectorAll(".mpt-enter")
-    const tw = gsap.fromTo(card, { height: from }, { height: card.offsetHeight, duration: 0.6, ease: "expo.out", clearProps: "height" })
+    const tw = gsap.fromTo(card, { height: from }, { height: card.scrollHeight, duration: 0.6, ease: "expo.out", clearProps: "height" })
     const tk = gsap.fromTo(kids, { opacity: 0, y: 12, filter: "blur(6px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.55, stagger: 0.05, ease: "power3.out", clearProps: "filter,transform" })
     return () => {
       tw.kill()
       tk.kill()
+      card.style.removeProperty("height")
     }
   }, [phase, reduced])
 
@@ -1484,6 +1599,7 @@ export default function MosaicPromptTemplate({
                         setPrompt(e.target.value)
                         if (emptyError) setEmptyError(false)
                         if (refineFailed) setRefineFailed(false)
+                        setSubmitError("")
                         if (UI_FEATURES.reactiveMosaic && !reduced) mixRef.current.rippleAt = performance.now()
                       }}
                       onFocus={() => setFocused(true)}
@@ -1629,7 +1745,10 @@ export default function MosaicPromptTemplate({
               )}
 
               {phase === "done" && (
-                <div className={refined ? "mpt-done mpt-done-refined" : "mpt-done"}>
+                <div
+                  className={refined ? "mpt-done mpt-done-refined" : "mpt-done"}
+                  data-brief-ready={brief ? "true" : "false"}
+                >
                   <div className="mpt-done-copy">
                     <span className="mpt-done-kicker mpt-enter">
                       <PixelIcon name="check" /> Brief ready
@@ -1663,35 +1782,62 @@ export default function MosaicPromptTemplate({
                       </button>
                     </div>
                   </div>
-                  {!refined && (
+                  {brief ? (
+                    <>
+                      <ol className="mpt-finished-steps" aria-label="Five completed brief steps">
+                        {BUILD_STEPS.map((title, index) => (
+                          <li className="mpt-finished-step mpt-enter" key={title}>
+                            <span className="mpt-step-mark" aria-hidden="true"><PixelIcon name="check" /></span>
+                            <div className="mpt-finished-copy">
+                              <strong className="mpt-finished-title">{title}</strong>
+                              <p className="mpt-finished-output">{completedStepOutputs[index]}</p>
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                      <div className="mpt-result mpt-enter" aria-label="Extracted brief">
+                        {brief.items.map((item) => (
+                          <article className="mpt-result-item" key={item.key}>
+                            <div className="mpt-result-label">
+                              <span className="mpt-result-status" data-status={item.status}>{item.status}</span>
+                              <strong>{item.label}</strong>
+                            </div>
+                            <p>{item.value || item.question}</p>
+                            {item.evidence_quote && <blockquote>“{item.evidence_quote}”</blockquote>}
+                          </article>
+                        ))}
+                      </div>
+                    </>
+                  ) : !refined ? (
                     <div className="mpt-device mpt-enter" data-kind={/mobile|phone/i.test(built.platform) ? "phone" : "screen"} aria-hidden="true">
-                    <div className="mpt-device-top">
-                      <i />
-                      <span>{built.name}</span>
+                      <div className="mpt-device-top">
+                        <i />
+                        <span>{built.name}</span>
+                      </div>
+                      <div className="mpt-device-hero" />
+                      <div className="mpt-device-row">
+                        <i />
+                        <span />
+                      </div>
+                      <div className="mpt-device-row">
+                        <i />
+                        <span />
+                      </div>
+                      <div className="mpt-device-row">
+                        <i />
+                        <span />
+                      </div>
+                      <div className="mpt-device-tabs">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
                     </div>
-                    <div className="mpt-device-hero" />
-                    <div className="mpt-device-row">
-                      <i />
-                      <span />
-                    </div>
-                    <div className="mpt-device-row">
-                      <i />
-                      <span />
-                    </div>
-                    <div className="mpt-device-row">
-                      <i />
-                      <span />
-                    </div>
-                    <div className="mpt-device-tabs">
-                      <i />
-                      <i />
-                      <i />
-                    </div>
-                  </div>
-                  )}
+                  ) : null}
                 </div>
               )}
             </form>
+            {submitError && <p className="mpt-error" role="alert">{submitError}</p>}
             {UI_FEATURES.vaguenessMeter && phase === "idle" && prompt.trim().length > 0 && (
               <div
                 className="mpt-meter"
@@ -1890,12 +2036,12 @@ const MPT_CSS = `
 
 .mpt-sky{position:sticky;top:0;height:var(--mpt-h);margin-bottom:calc(var(--mpt-h) * -1);z-index:0;overflow:hidden;background:radial-gradient(60% 50% at 50% 55%,#2a2b33,transparent 70%),radial-gradient(80% 60% at 80% 120%,#2b1b2b,transparent 70%),#050506}
 .mpt-canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity 1.2s ease}
-.mpt-root[data-sky="webgl"] .mpt-canvas{opacity:1}
+.mpt-root[data-sky="webgl"] .mpt-canvas{opacity:.68}
 .mpt-grain{position:absolute;inset:0;width:100%;height:100%;background:radial-gradient(62% 50% at 50% 42%,rgba(5,5,6,.28),transparent 72%),linear-gradient(180deg,rgba(5,5,6,.62),transparent 20%,transparent 68%,rgba(5,5,6,.68));pointer-events:none}
 
 .mpt-header{position:sticky;top:0;z-index:30;height:0}
 .mpt-bar{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;height:72px;padding:0 clamp(18px,4.6vw,64px);transition:background-color .4s ease,box-shadow .4s ease,backdrop-filter .4s ease}
-.mpt-header.is-scrolled .mpt-bar{background:rgba(8,8,10,.52);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);box-shadow:0 1px 0 var(--mpt-line)}
+.mpt-header.is-scrolled .mpt-bar{background:rgba(8,8,10,.94);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);box-shadow:0 1px 0 var(--mpt-line)}
 .mpt-brand{display:inline-flex;align-items:center;gap:11px;font-size:18px;font-weight:600;letter-spacing:-.015em}
 .mpt-mark{width:32px;height:32px;transition:transform .5s cubic-bezier(.16,1,.3,1)}
 .mpt-brand:hover .mpt-mark{transform:rotate(-8deg) scale(1.06)}
@@ -1926,9 +2072,9 @@ const MPT_CSS = `
 @keyframes mpt-nudge{20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
 .mpt-sheen{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;background:radial-gradient(420px circle at var(--mx) var(--my),rgba(255,255,255,.075),transparent 55%);opacity:.9}
 .mpt-field{position:relative}
-.mpt-input{display:block;width:100%;min-height:52px;max-height:180px;resize:none;border:0;outline:0;background:transparent;color:var(--mpt-fg);font:inherit;font-size:16px;line-height:1.55;letter-spacing:.005em;padding:0;field-sizing:content}
+.mpt-input{display:block;width:100%;min-height:52px;max-height:480px;resize:none;border:0;outline:0;background:transparent;color:var(--mpt-fg);font:inherit;font-size:16px;line-height:1.55;letter-spacing:.005em;padding:0;overflow-y:hidden;field-sizing:content}
 .mpt-root .mpt-input:focus-visible{outline:none}
-.mpt-ph{position:absolute;left:0;top:0;right:0;font-size:16px;line-height:1.55;color:#85868b;pointer-events:none;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.mpt-ph{position:absolute;left:0;top:0;right:0;font-size:16px;line-height:1.55;color:#b8b8c0;pointer-events:none;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .mpt-caret{display:inline-block;width:2px;height:1.05em;margin-left:2px;vertical-align:-2px;background:var(--mpt-a2);animation:mpt-blink 1s steps(1) infinite}
 @keyframes mpt-blink{50%{opacity:0}}
 .mpt-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
@@ -1970,6 +2116,7 @@ const MPT_CSS = `
 .mpt-send:active{transform:scale(.94)}
 .mpt-hint{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;background:rgba(8,8,12,.58);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);font-size:12px;color:#d6d6de;letter-spacing:.01em;text-shadow:0 1px 6px rgba(0,0,0,.7)}
 .mpt-hint kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:5px;background:rgba(28,28,34,.85);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);color:#f2f2f7}
+.mpt-error{max-width:100%;font-size:13px;color:#ffb4a8;text-align:center}
 .mpt-missing-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;width:100%;animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
 .mpt-missing-chip{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;color:#d8d8e0;background:rgba(32,32,36,.52);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16),0 4px 14px rgba(0,0,0,.28);transition:color var(--mpt-dur-fast) var(--mpt-ease),background var(--mpt-dur-fast) var(--mpt-ease),box-shadow var(--mpt-dur-fast) var(--mpt-ease),transform var(--mpt-dur-fast) var(--mpt-ease)}
 .mpt-missing-chip:hover{color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(169,220,255,.45),0 6px 18px rgba(0,0,0,.32)}
@@ -2039,6 +2186,22 @@ const MPT_CSS = `
 .mpt-done-title{font-size:26px;font-weight:650;letter-spacing:-.025em;line-height:1.1}
 .mpt-done-prompt{font-size:13.5px;color:var(--mpt-mute);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .mpt-done-actions{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.mpt-done[data-brief-ready="true"]{grid-template-columns:minmax(0,1fr);align-items:stretch}
+.mpt-finished-steps{display:grid;gap:8px;min-width:0}
+.mpt-finished-step{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:start;gap:10px;padding:10px;border-radius:12px;background:rgba(24,24,28,.88);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09)}
+.mpt-finished-step .mpt-step-mark{margin-top:2px}
+.mpt-finished-title{font-size:12px;font-weight:650;color:#f2f2f5}
+.mpt-finished-output{margin-top:3px;font-size:12px;line-height:1.45;color:#c9c9d1;white-space:pre-wrap;overflow-wrap:anywhere}
+.mpt-result{width:100%;max-height:300px;overflow:auto;padding:10px 12px;border-radius:14px;background:rgba(20,20,24,.92);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
+.mpt-result-item{padding:9px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+.mpt-result-item:last-child{border-bottom:0}
+.mpt-result-label{display:flex;align-items:center;gap:8px}
+.mpt-result-label strong{font-size:12px;color:#f2f2f5}
+.mpt-result-status{font-size:9px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:#b1e6ff}
+.mpt-result-status[data-status="assumption"]{color:#ffd28a}
+.mpt-result-status[data-status="missing"]{color:#c3c3cc}
+.mpt-result-item p{margin-top:4px;font-size:12px;line-height:1.45;color:#d4d4da}
+.mpt-result-item blockquote{margin-top:3px;font-size:10px;line-height:1.4;color:#8f9098}
 .mpt-device{width:150px;padding:10px;border-radius:20px;background:linear-gradient(180deg,#17171b,#0f0f12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 16px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:7px;transform:rotate(3deg)}
 .mpt-device[data-kind="screen"]{width:210px;border-radius:14px;transform:rotate(-2deg)}
 .mpt-device-top{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:600;color:#ececef;white-space:nowrap;overflow:hidden}

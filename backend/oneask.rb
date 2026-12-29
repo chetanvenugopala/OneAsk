@@ -28,18 +28,19 @@ module OneAsk
     "purpose" => /\b(?:booking|book|appointment|e-?commerce|online store|sell(?:ing)?|portfolio|showcase|informational|lead generation|generate leads|take bookings|share information)\b/i,
     "audience" => /\b(?:audience|customers?|clients?|users?|families|visitors|patients|students|members|businesses|homeowners|tourists)\b/i,
     "pages" => /\b(?:pages?|sections?|sitemap|home page|about us|landing page|gallery|portfolio page|contact page)\b/i,
-    "features" => /\b(?:feature|book(?:ing)?|appointments?|checkout|shopping cart|payments?|pay online|contact form|search|sign[ -]?in|log[ -]?in|accounts?|newsletter|upload|download)\b/i,
+    "features" => /\b(?:feature|book(?:ing)?|appointments?|checkout|shopping cart|payments?|pay online|contact form|search|sign[ -]?in|log[ -]?in|accounts?|newsletter|upload|download|pick items|choose a pickup|reserve)\b/i,
     "content" => /\b(?:content|copy|text|photos?|images?|videos?|media|write|provide)\b/i,
     "brand_assets" => /\b(?:logo|brand(?:ing)?|colou?rs?|design references?|style guide|visual identity)\b/i,
     "domain_hosting" => /\b(?:domain|hosting|host(?:ed)?|website address|URL)\b/i,
-    "timeline" => /\b(?:timeline|deadline|launch|ready|within\s+\d+\s+(?:days?|weeks?|months?|years?)|ASAP|urgent|by\s+\w+(?:\s+\d{1,2})?)\b/i,
+    "timeline" => /\b(?:timeline|deadline|launch|within\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?|months?|years?)|(?:in|by)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?|months?|years?)|ASAP|urgent|by\s+\w+(?:\s+\d{1,2})?)\b/i,
     "integrations" => /\b(?:integrat(?:e|es|ed|ing|ion|ions)|connect(?:s|ed|ing)? with|sync(?:s|ed|ing)? with|CRM|Mailchimp|Stripe|Google Calendar|Zapier|Salesforce|HubSpot|Shopify)\b/i,
     "budget" => /\b(?:budget|cost|price|spend|currency)\b|[$€£₹]\s?\d|\b(?:USD|INR|EUR|GBP)\s?\d/i,
     "maintenance" => /\b(?:maint(?:ain|enance)|updat(?:e|es|ed|ing)|support|manage after|ongoing)\b/i
   }.freeze
-  UNCERTAIN_LANGUAGE = /\b(?:not sure|not certain|unsure|don't know|do not know|no idea|maybe|probably|perhaps|possibly|i think|we think|might|may want|undecided|not decided|haven't decided|have not decided|wonder if|whether)\b/i
+  UNCERTAIN_LANGUAGE = /\b(?:not sure|not certain|unsure|don't know|do not know|no idea|maybe|probably|perhaps|possibly|i think|we think|might|may want|may need|undecided|not decided|haven't decided|have not decided|wonder if|whether)\b/i
   NEGATIVE_LANGUAGE = /\b(?:no|not|never|don't|do not|doesn't|does not|isn't|is not|aren't|are not|without|won't|will not|needn't|need not|cannot|can't|exclude|excluding)\b/i
   QUESTION_LANGUAGE = /\?|\A\s*(?:do|does|did|is|are|was|were|can|could|would|should|what|which|who|where|when|how|why)\b/i
+  FEATURE_ACTION_LANGUAGE = /\b(?:visitors?|customers?|users?|clients?)\b.*\b(?:book|buy|purchase|pay|send|submit|sign[ -]?in|log[ -]?in|search|download|upload|pick|choose|reserve)\b/i
 
   DELIVERABLES = [
     { key: "requirements", title: "Approved project requirements" },
@@ -90,6 +91,9 @@ module OneAsk
     MAX_SOURCE_CHARS = 20_000
     MAX_REFINE_CHARS = 8_000
     MAX_ANSWER_CHARS = 2_000
+    PUBLIC_BRIEF_LIMIT = 5
+    PUBLIC_BRIEF_WINDOW_SECONDS = 900
+    PUBLIC_BRIEF_MAX_CLIENTS = 10_000
 
     def initialize(db_path: ENV.fetch("ONEASK_DB_PATH", File.expand_path("data/oneask.sqlite3", __dir__)),
                    admin_token: ENV["ONEASK_ADMIN_TOKEN"], public_app_url: ENV["ONEASK_PUBLIC_APP_URL"],
@@ -100,6 +104,8 @@ module OneAsk
       @extractor = extractor || method(:extract_facts)
       @refiner = refiner || method(:refine_prompt_with_llm)
       @rate_limiter = rate_limiter || RateLimiter.new
+      @public_brief_submissions = {}
+      @public_brief_submissions_mutex = Mutex.new
       FileUtils.mkdir_p(File.dirname(@db_path), mode: 0o700)
       migrate
     end
@@ -118,6 +124,10 @@ module OneAsk
       end
 
       segments = path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
+      if method == "POST" && path == "/api/public/briefs"
+        enforce_public_brief_limit!(client_ip)
+        return create_brief(parse_json(body))
+      end
       if method == "POST" && path == "/api/briefs"
         require_admin(headers)
         return create_brief(parse_json(body))
@@ -328,6 +338,34 @@ module OneAsk
       CHECKLIST.find { |item| item[:key] == key }
     end
 
+    def enforce_public_brief_limit!(remote_ip)
+      begin
+        client_ip = IPAddr.new(remote_ip.to_s).to_s
+      rescue IPAddr::InvalidAddressError
+        raise ApiError.new(400, "invalid_client_address", "The request does not have a valid client address.")
+      end
+
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @public_brief_submissions_mutex.synchronize do
+        @public_brief_submissions.delete_if do |_ip, entry|
+          now - entry[:window_started_at] >= PUBLIC_BRIEF_WINDOW_SECONDS
+        end
+
+        entry = @public_brief_submissions[client_ip]
+        if entry
+          if entry[:count] >= PUBLIC_BRIEF_LIMIT
+            raise ApiError.new(429, "public_brief_rate_limited", "Too many briefs were submitted from this address. Try again in 15 minutes.")
+          end
+          entry[:count] += 1
+        else
+          if @public_brief_submissions.length >= PUBLIC_BRIEF_MAX_CLIENTS
+            raise ApiError.new(503, "public_brief_capacity", "Brief creation is temporarily busy. Please try again later.")
+          end
+          @public_brief_submissions[client_ip] = { count: 1, window_started_at: now }
+        end
+      end
+    end
+
     def create_brief(payload)
       source = payload["source_text"].to_s.strip
       raise ApiError.new(422, "validation_error", "source_text is required.") if source.empty?
@@ -355,7 +393,7 @@ module OneAsk
         end
         db.commit
       end
-      response(201, { brief: fetch_brief(brief_id) })
+      response(201, { brief: fetch_brief(brief_id), deliverables: fetch_deliverables(brief_id) })
     end
 
     def validated_fact(source, fact)
@@ -521,8 +559,12 @@ module OneAsk
     def extract_facts_locally(source)
       sentences = source.split(/(?<=[.!?])\s+|\n+/).map(&:strip).reject(&:empty?)
       LOCAL_EXTRACTION_PATTERNS.each_with_object([]) do |(key, pattern), facts|
-        sentence = sentences.find do |part|
-          pattern.match?(part) && !QUESTION_LANGUAGE.match?(part)
+        candidates = sentences.reject { |part| QUESTION_LANGUAGE.match?(part) }
+        sentence = if key == "features"
+                     candidates.find { |part| FEATURE_ACTION_LANGUAGE.match?(part) }
+                   end
+        sentence ||= candidates.find do |part|
+          pattern.match?(part)
         end
         next unless sentence
 
