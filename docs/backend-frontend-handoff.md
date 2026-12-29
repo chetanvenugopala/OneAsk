@@ -43,11 +43,11 @@ The API defaults to `http://127.0.0.1:8000`; SQLite data is stored at `backend/d
 | `ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS` | `60` | Background check interval for overdue questions. Must be positive. |
 | `HOST` | `127.0.0.1` | Backend bind interface. |
 | `PORT` | `8000` | Backend HTTP port. |
-| `OPENAI_API_KEY` | Unset | Enables OpenAI-compatible extraction. The source message is sent to this provider when configured. |
+| `OPENAI_API_KEY` | Unset | Optional OpenAI-compatible extraction. If unset, built-in local text rules process common brief details without a provider. |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model used for structured extraction. |
 
-Without `OPENAI_API_KEY`, brief creation is still available, but all fixed checklist items start as `missing`; the backend does not guess facts. With a provider configured, the backend asks for structured facts and independently rejects any `confirmed` item whose quote is not an exact substring of the original source. Provider failure returns an error and does not create a partial brief.
+Without `OPENAI_API_KEY`, built-in rules extract common, explicitly stated details across the fixed checklist. Each extracted item uses its complete source sentence as evidence; unmatched fields remain `missing`, and statements containing explicit uncertainty become unapproved `assumption` items. This conservative local extraction covers common purpose, audience, pages, features, content, branding, domain/hosting, timeline, integrations, budget, and maintenance signals, but is not a general-purpose language model. With a provider configured, the backend sends the source message for structured extraction and independently rejects any `confirmed` item whose quote is not an exact substring of the original source. Provider failure returns an error and does not create a partial brief.
 
 ## Authentication and link behavior
 

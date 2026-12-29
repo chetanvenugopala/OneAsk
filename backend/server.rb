@@ -1,6 +1,7 @@
 require "webrick"
 require "fileutils"
 require_relative "oneask"
+require_relative "http_server"
 
 admin_token = ENV["ONEASK_ADMIN_TOKEN"]
 if admin_token.to_s.empty?
@@ -21,7 +22,7 @@ end
 generated = app.generate_due_follow_ups
 warn("Generated #{generated} overdue follow-up draft(s).") if generated.positive?
 
-server = WEBrick::HTTPServer.new(
+server = OneAsk::HTTPServer.new(
   BindAddress: host,
   Port: port,
   AccessLog: [],
