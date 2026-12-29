@@ -23,7 +23,7 @@ npm run backend
 
 The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API listens on loopback by default and stores data in `backend/data/oneask.sqlite3`.
 
-### Backend configuration
+### Backend configuration.
 
 | Variable | Required | Purpose |
 |---|---:|---|
