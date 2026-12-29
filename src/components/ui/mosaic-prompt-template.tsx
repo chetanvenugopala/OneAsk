@@ -1174,7 +1174,7 @@ export default function MosaicPromptTemplate({
         return
       }
 
-      cursor.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0) translate(-50%, -50%)`
+      cursor.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`
       cursor.dataset.visible = "true"
       root.dataset.cursorActive = "true"
       const target = event.target instanceof Element ? event.target : null
@@ -1541,8 +1541,15 @@ export default function MosaicPromptTemplate({
       <style>{MPT_CSS}</style>
 
       <div ref={cursorRef} className="mpt-cursor" aria-hidden="true">
-        <span className="mpt-cursor-ring" />
-        <span className="mpt-cursor-core" />
+        <svg className="mpt-cursor-arrow" viewBox="0 0 32 40" focusable="false">
+          <path
+            className="mpt-cursor-outline"
+            d="M2 2 2 29 9.5 21.5 15.5 35 21 32.5 14.8 19.8 26 19Z"
+          />
+          <path className="mpt-cursor-detail" d="M5 7v16l4.3-4.2" />
+          <rect className="mpt-cursor-pixel" x="22" y="24" width="3" height="3" />
+          <rect className="mpt-cursor-pixel" x="25" y="28" width="2" height="2" />
+        </svg>
       </div>
 
       <div ref={skyRef} className="mpt-sky" aria-hidden="true">
@@ -2079,18 +2086,16 @@ const MPT_CSS = `
 .mpt-root :where(ul,ol){list-style:none}
 .mpt-root :where(button,textarea,a,input,[role="slider"]):focus-visible{outline:2px solid var(--mpt-a2);outline-offset:3px;border-radius:8px}
 .mpt-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:38px;height:38px;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity .16s ease}
+.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:32px;height:40px;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity .16s ease}
 .mpt-cursor[data-visible="true"]{opacity:1}
 .mpt-root[data-cursor-active="true"],.mpt-root[data-cursor-active="true"] *{cursor:none!important}
-.mpt-cursor-ring{position:absolute;inset:0;border:1px solid rgba(255,255,255,.8);border-radius:50%;background:rgba(255,255,255,.025);box-shadow:0 0 18px var(--mpt-glow),inset 0 0 12px rgba(255,255,255,.08);transition:transform .22s cubic-bezier(.16,1,.3,1),background .22s ease,border-color .22s ease}
-.mpt-cursor-ring:before,.mpt-cursor-ring:after{content:"";position:absolute;width:4px;height:4px;border-radius:1px;background:var(--mpt-a2);box-shadow:0 0 9px var(--mpt-glow)}
-.mpt-cursor-ring:before{left:50%;top:-2px;transform:translateX(-50%)}
-.mpt-cursor-ring:after{left:50%;bottom:-2px;transform:translateX(-50%)}
-.mpt-cursor-core{position:absolute;left:50%;top:50%;width:5px;height:5px;border-radius:50%;background:var(--mpt-a2);box-shadow:0 0 12px var(--mpt-glow);transform:translate(-50%,-50%);transition:transform .22s cubic-bezier(.16,1,.3,1)}
-.mpt-cursor[data-interactive="true"] .mpt-cursor-ring{transform:scale(1.32);border-color:var(--mpt-a2);background:rgba(255,255,255,.08)}
-.mpt-cursor[data-interactive="true"] .mpt-cursor-core{transform:translate(-50%,-50%) scale(.6)}
-.mpt-cursor[data-pressed="true"] .mpt-cursor-ring{transform:scale(.82)}
-.mpt-root[data-motion="reduced"] .mpt-cursor-ring,.mpt-root[data-motion="reduced"] .mpt-cursor-core{transition:none}
+.mpt-cursor-arrow{display:block;width:32px;height:40px;overflow:visible;transform-origin:3px 3px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 5px var(--mpt-glow));transition:transform .18s cubic-bezier(.16,1,.3,1),filter .18s ease}
+.mpt-cursor-outline{fill:#f4f5f8;stroke:#11131a;stroke-width:2.4;stroke-linejoin:round}
+.mpt-cursor-detail{fill:none;stroke:var(--mpt-a2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.mpt-cursor-pixel{fill:var(--mpt-a2);filter:drop-shadow(0 0 3px var(--mpt-glow))}
+.mpt-cursor[data-interactive="true"] .mpt-cursor-arrow{transform:scale(1.12) rotate(-4deg);filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 8px var(--mpt-glow))}
+.mpt-cursor[data-pressed="true"] .mpt-cursor-arrow{transform:scale(.92)}
+.mpt-root[data-motion="reduced"] .mpt-cursor-arrow{transition:none}
 
 .mpt-sky{position:sticky;top:0;height:var(--mpt-h);margin-bottom:calc(var(--mpt-h) * -1);z-index:0;overflow:hidden;background:radial-gradient(60% 50% at 50% 55%,#2a2b33,transparent 70%),radial-gradient(80% 60% at 80% 120%,#2b1b2b,transparent 70%),#050506}
 .mpt-canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity 1.2s ease}
