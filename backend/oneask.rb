@@ -43,25 +43,61 @@ module OneAsk
     end
   end
 
+  class RateLimiter
+    def initialize(max_requests: Integer(ENV.fetch("ONEASK_RATE_LIMIT_MAX", "20")),
+                   window_seconds: Float(ENV.fetch("ONEASK_RATE_LIMIT_WINDOW_SECONDS", "60")))
+      @max_requests = [max_requests, 1].max
+      @window_seconds = window_seconds.positive? ? window_seconds : 60.0
+      @buckets = {}
+      @mutex = Mutex.new
+    end
+
+    def allow?(key, now_ts = Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      @mutex.synchronize do
+        bucket = (@buckets[key] ||= [])
+        cutoff = now_ts - @window_seconds
+        bucket.reject! { |ts| ts <= cutoff }
+        if bucket.length >= @max_requests
+          retry_after = ((bucket.first + @window_seconds) - now_ts).ceil
+          return [false, [retry_after, 1].max]
+        end
+        bucket << now_ts
+        [true, 0]
+      end
+    end
+  end
+
   class App
     MAX_BODY_BYTES = 1_000_000
     MAX_SOURCE_CHARS = 20_000
+    MAX_REFINE_CHARS = 8_000
     MAX_ANSWER_CHARS = 2_000
 
     def initialize(db_path: ENV.fetch("ONEASK_DB_PATH", File.expand_path("data/oneask.sqlite3", __dir__)),
                    admin_token: ENV["ONEASK_ADMIN_TOKEN"], public_app_url: ENV["ONEASK_PUBLIC_APP_URL"],
-                   extractor: nil)
+                   extractor: nil, refiner: nil, rate_limiter: nil)
       @db_path = db_path
       @admin_token = admin_token
       @public_app_url = public_app_url.to_s.sub(%r{/\z}, "")
       @extractor = extractor || method(:extract_facts)
+      @refiner = refiner || method(:refine_prompt_with_llm)
+      @rate_limiter = rate_limiter || RateLimiter.new
       FileUtils.mkdir_p(File.dirname(@db_path), mode: 0o700)
       migrate
     end
 
-    def call(method, path, headers = {}, body = nil)
+    def call(method, path, headers = {}, body = nil, client_ip = "local")
       return response(200, { status: "ok" }) if method == "GET" && path == "/api/health"
       return response(204, nil) if method == "OPTIONS"
+
+      if method == "POST" && path == "/api/refine"
+        allowed, retry_after = @rate_limiter.allow?(client_ip.to_s)
+        unless allowed
+          return response(429, { error: { code: "rate_limited", message: "Too many requests. Please wait #{retry_after}s and try again." } },
+                          { "Retry-After" => retry_after.to_s })
+        end
+        return refine_brief(parse_json(body))
+      end
 
       segments = path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
       if method == "POST" && path == "/api/briefs"
@@ -355,7 +391,109 @@ module OneAsk
     rescue URI::InvalidURIError
       raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be a valid HTTP(S) URL.")
     rescue JSON::ParserError
-      raise ApiError.new(502, "extraction_failed", "The extraction service returned invalid JSON.")
+      response(502, { error: { code: "extraction_failed", message: "The extraction service returned invalid JSON." } })
+    end
+
+    def refine_brief(payload)
+      raw = payload.key?("prompt") ? payload["prompt"] : payload["source_text"]
+      raise ApiError.new(422, "validation_error", "prompt must be a string.") unless raw.is_a?(String)
+      text = raw.strip
+      raise ApiError.new(422, "validation_error", "prompt is required.") if text.empty?
+      if text.length > MAX_REFINE_CHARS
+        raise ApiError.new(422, "validation_error", "prompt must be #{MAX_REFINE_CHARS} characters or fewer.")
+      end
+
+      refined = @refiner.call(text)
+      normalized = normalize_refinement(refined)
+      response(200, { original: text, result: normalized, generated_at: now })
+    end
+
+    def refine_prompt_with_llm(text)
+      api_key = ENV["OPENAI_API_KEY"].to_s
+      if api_key.empty?
+        raise ApiError.new(503, "ai_not_configured", "AI refinement is not configured yet. Set OPENAI_API_KEY on the Ruby backend and restart it.")
+      end
+
+      base = ENV.fetch("OPENAI_BASE_URL", "https://api.openai.com/v1").sub(%r{/\z}, "")
+      uri = URI("#{base}/chat/completions")
+      unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        raise ApiError.new(503, "ai_configuration_error", "OPENAI_BASE_URL must be an HTTP(S) URL with a host.")
+      end
+
+      read_timeout = Float(ENV.fetch("ONEASK_REFINE_TIMEOUT_SECONDS", "25"))
+      read_timeout = 25.0 unless read_timeout.finite? && read_timeout.positive?
+
+      request = Net::HTTP::Post.new(uri)
+      request["Authorization"] = "Bearer #{api_key}"
+      request["Content-Type"] = "application/json"
+      request.body = JSON.generate(
+        model: ENV.fetch("OPENAI_MODEL", "gpt-4o-mini"),
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content: "You turn rough project notes into a clear, actionable website/product brief. Return ONLY valid JSON with keys: {\"goal\": string, \"context\": string, \"requirements\": string[], \"output_format\": string, \"open_questions\": string[]}. Do not invent budgets, deadlines, or facts that are not in the user notes — put missing or uncertain items in open_questions. Keep entries concise and practical."
+          },
+          { role: "user", content: text }
+        ]
+      )
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.use_ssl = uri.scheme == "https"
+      http.open_timeout = 5
+      http.read_timeout = read_timeout
+      result = http.start { |connection| connection.request(request) }
+      unless result.is_a?(Net::HTTPSuccess)
+        raise ApiError.new(502, "refinement_failed", "The configured AI service rejected the request.")
+      end
+      parsed = JSON.parse(result.body)
+      content = parsed.dig("choices", 0, "message", "content")
+      JSON.parse(content.to_s)
+    rescue Net::OpenTimeout, Net::ReadTimeout
+      raise ApiError.new(504, "refinement_timeout", "The AI refinement request timed out. Please try again.")
+    rescue Net::HTTPError, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError => e
+      warn("OneAsk refinement request failed: #{e.class}")
+      raise ApiError.new(502, "refinement_unavailable", "The configured AI service could not be reached.")
+    rescue URI::InvalidURIError
+      raise ApiError.new(503, "ai_configuration_error", "OPENAI_BASE_URL must be a valid HTTP(S) URL.")
+    rescue JSON::ParserError
+      raise ApiError.new(502, "refinement_failed", "The AI service returned invalid JSON.")
+    end
+
+    def normalize_refinement(data)
+      unless data.is_a?(Hash)
+        raise ApiError.new(502, "refinement_failed", "The AI service returned an unexpected response format.")
+      end
+      goal = data["goal"].to_s.strip
+      context = data["context"].to_s.strip
+      output_format = data["output_format"].to_s.strip
+      requirements = Array(data["requirements"]).map { |item| item.to_s.strip }.reject(&:empty?).first(12)
+      open_questions = Array(data["open_questions"]).map { |item| item.to_s.strip }.reject(&:empty?).first(12)
+      if goal.empty? && context.empty? && requirements.empty?
+        raise ApiError.new(502, "refinement_failed", "The AI service returned an empty refinement.")
+      end
+      markdown = build_refined_markdown(goal, context, requirements, output_format, open_questions)
+      {
+        goal: goal,
+        context: context,
+        requirements: requirements,
+        output_format: output_format,
+        open_questions: open_questions,
+        refined_prompt: markdown
+      }
+    end
+
+    def build_refined_markdown(goal, context, requirements, output_format, open_questions)
+      sections = []
+      sections << "## Goal\n#{goal}" unless goal.empty?
+      sections << "## Context\n#{context}" unless context.empty?
+      unless requirements.empty?
+        sections << "## Requirements\n#{requirements.map { |r| "- #{r}" }.join("\n")}"
+      end
+      sections << "## Output format\n#{output_format}" unless output_format.empty?
+      unless open_questions.empty?
+        sections << "## Open questions\n#{open_questions.map { |q| "- #{q}" }.join("\n")}"
+      end
+      sections.join("\n\n")
     end
 
     def list_briefs

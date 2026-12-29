@@ -5,9 +5,8 @@ export const UI_FEATURES = {
   vaguenessMeter: true,
   /** 3. Brief (<1s) mosaic square break-apart transition when analysis starts. */
   pixelMorph: true,
-  /** 4. Before/after slider comparing original prompt with the generated brief.
-   *  Disabled: the existing frontend demo has no real analyzed brief output to compare against. */
-  beforeAfterSlider: false,
+  /** 4. Before/after slider comparing original prompt with the generated brief from /api/refine. */
+  beforeAfterSlider: true,
   /** 5. Subtle cursor proximity glow and typing ripple across the WebGL mosaic background. */
   reactiveMosaic: true,
 } as const

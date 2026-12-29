@@ -5,6 +5,9 @@ import { gsap } from "gsap"
 import { ScrollTrigger } from "gsap/ScrollTrigger"
 import { UI_FEATURES } from "@/config/uiFeatures"
 import { analyzeBriefDetails } from "@/config/briefDetails"
+import { BeforeAfterSlider } from "@/components/ui/BeforeAfterSlider"
+import { formatBriefMarkdown, refinePrompt, type RefineApiError, type RefinedBrief } from "@/lib/refineApi"
+import { addBriefHistoryEntry, loadBriefHistory, removeBriefHistoryEntry, type BriefHistoryEntry } from "@/lib/briefHistory"
 
 /*
  * Mosaic Prompt Template: a landing page for an app builder you talk to.
@@ -85,6 +88,8 @@ export interface MosaicPromptTemplateProps {
   onGetStarted?: () => void
   /** A pricing button. Defaults to scrolling home and focusing the composer. */
   onPlanSelect?: (plan: MosaicPlan, yearly: boolean) => void
+  /** Enable calling the Ruby backend POST /api/refine endpoint on submit. */
+  enableRefinement?: boolean
   className?: string
 }
 
@@ -354,13 +359,13 @@ vec3 mosaic(vec2 frag){
   float L = 0.62 * exp(-2.6 * dot(p - l1, p - l1)) + 0.42 * exp(-3.8 * dot(p - l2, p - l2)) + 0.3 * exp(-5.0 * dot(p - l3, p - l3));
   L += uPtrOn * 0.5 * exp(-14.0 * dot(p - uPtr, p - uPtr));
   if (uReactive > 0.5) {
-    float cursorGlow = uPtrOn * 0.24 * exp(-20.0 * dot(p - uPtr, p - uPtr));
+    float cursorGlow = uPtrOn * 0.10 * exp(-24.0 * dot(p - uPtr, p - uPtr));
     L += cursorGlow;
     vec2 rCenter = vec2(ax * 0.5, 0.36);
     float rDist = length(p - rCenter);
-    float rRad = 0.08 + uRipple * 0.92;
-    float rRing = exp(-pow((rDist - rRad) * 14.0, 2.0));
-    L += uRippleOn * rRing * 0.20;
+    float rRad = 0.08 + uRipple * 0.88;
+    float rRing = exp(-pow((rDist - rRad) * 12.0, 2.0));
+    L += uRippleOn * rRing * 0.09;
   }
   float n = fbm(p * 3.0 + vec2(t * 1.6, -t * 1.1));
   L *= 0.45 + n;
@@ -511,6 +516,7 @@ export default function MosaicPromptTemplate({
   onSubmit,
   onGetStarted,
   onPlanSelect,
+  enableRefinement = false,
   className,
 }: MosaicPromptTemplateProps) {
   const reduced = useReducedMotion()
@@ -537,14 +543,21 @@ export default function MosaicPromptTemplate({
   const prevHeight = React.useRef(0)
   const buildTl = React.useRef(null as gsap.core.Timeline | null)
   const morphTimer = React.useRef(0)
+  const abortRef = React.useRef(null as AbortController | null)
 
   const [prompt, setPrompt] = React.useState("")
   const [morphing, setMorphing] = React.useState(false)
+  const [refined, setRefined] = React.useState(null as RefinedBrief | null)
+  const [refineError, setRefineError] = React.useState(null as RefineApiError | null)
+  const [emptyError, setEmptyError] = React.useState(false)
+  const [copied, setCopied] = React.useState(false)
+  const [history, setHistory] = React.useState([] as BriefHistoryEntry[])
+  const [historyOpen, setHistoryOpen] = React.useState(false)
+  const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done" | "error")
   const [platform, setPlatform] = React.useState(0)
   const [model, setModel] = React.useState(0)
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [files, setFiles] = React.useState([] as string[])
-  const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done")
   const [step, setStep] = React.useState(0)
   const [built, setBuilt] = React.useState({ name: "", platform: "", prompt: "" })
   const [typed, setTyped] = React.useState("")
@@ -596,18 +609,78 @@ export default function MosaicPromptTemplate({
 
   /* ---------- composer ---------- */
 
-  const submit = (e?: { preventDefault: () => void }) => {
-    if (e) e.preventDefault()
-    const text = prompt.trim()
-    if (!text) {
-      setNudge(true)
-      window.setTimeout(() => setNudge(false), 500)
-      inputRef.current?.focus()
-      return
+  React.useEffect(() => {
+    if (!enableRefinement) return
+    setHistory(loadBriefHistory())
+  }, [enableRefinement])
+
+  const copyTimer = React.useRef(0)
+  React.useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+
+  const copyRefined = async () => {
+    if (!refined) return
+    const md = formatBriefMarkdown(built.prompt, refined)
+    try {
+      await navigator.clipboard.writeText(md)
+    } catch {
+      const ta = document.createElement("textarea")
+      ta.value = md
+      ta.style.position = "fixed"
+      ta.style.opacity = "0"
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand("copy")
+      ta.remove()
     }
-    onSubmit?.({ prompt: text, platform: platforms[platform]?.label || "", model: models[model] || "", files })
+    setCopied(true)
+    window.clearTimeout(copyTimer.current)
+    copyTimer.current = window.setTimeout(() => setCopied(false), 2000)
+  }
+
+  const downloadRefined = () => {
+    if (!refined) return
+    const md = formatBriefMarkdown(built.prompt, refined)
+    const slug = (built.name || "brief").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "brief"
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `oneask-${slug}.md`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  const reopenHistoryEntry = (entry: BriefHistoryEntry) => {
+    abortRef.current?.abort()
+    buildTl.current?.kill()
+    setHistoryOpen(false)
+    setRefineError(null)
+    setEmptyError(false)
+    setPrompt(entry.original)
+    setBuilt({ name: entry.name, platform: platforms[platform]?.label || "App", prompt: entry.original })
+    setRefined(entry.result)
     if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
-    setBuilt({ name: appNameFrom(text), platform: platforms[platform]?.label || "App", prompt: text })
+    setPhase("done")
+    if (rootRef.current) scrollToEl(scrollerRef.current || window, rootRef.current, !reduced)
+  }
+
+  const deleteHistoryEntry = (id: string) => {
+    setHistory((prev) => removeBriefHistoryEntry(prev, id))
+  }
+
+  const runRefinement = (text: string) => {
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    setRefineError(null)
+    setEmptyError(false)
+    setRefined(null)
+    setCopied(false)
+    if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
+    const name = appNameFrom(text)
+    setBuilt({ name, platform: platforms[platform]?.label || "App", prompt: text })
     setStep(0)
     if (UI_FEATURES.pixelMorph && !reduced) {
       window.clearTimeout(morphTimer.current)
@@ -615,6 +688,43 @@ export default function MosaicPromptTemplate({
       morphTimer.current = window.setTimeout(() => setMorphing(false), 760)
     }
     setPhase("building")
+
+    if (!enableRefinement) return
+
+    refinePrompt(text, { signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted) return
+        buildTl.current?.kill()
+        if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
+        setBuilt((prev) => ({ ...prev, prompt: res.original }))
+        setRefined(res.result)
+        setHistory((prev) => addBriefHistoryEntry(prev, { name, original: res.original, result: res.result }))
+        setStep(BUILD_STEPS.length)
+        setPhase("done")
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        if ((err as { name?: string })?.name === "AbortError") return
+        buildTl.current?.kill()
+        if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
+        setRefineError(err as RefineApiError)
+        setPhase("error")
+      })
+  }
+
+  const submit = (e?: { preventDefault: () => void }) => {
+    if (e) e.preventDefault()
+    const text = prompt.trim()
+    if (!text) {
+      setEmptyError(true)
+      setNudge(true)
+      window.setTimeout(() => setNudge(false), 500)
+      inputRef.current?.focus()
+      return
+    }
+    setEmptyError(false)
+    onSubmit?.({ prompt: text, platform: platforms[platform]?.label || "", model: models[model] || "", files })
+    runRefinement(text)
   }
 
   const appendMissingDetail = (insertText: string) => {
@@ -630,38 +740,50 @@ export default function MosaicPromptTemplate({
   }
 
   const reset = (keep: boolean) => {
+    abortRef.current?.abort()
+    abortRef.current = null
     buildTl.current?.kill()
     window.clearTimeout(morphTimer.current)
     setMorphing(false)
+    setRefineError(null)
     if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
     if (!keep) {
       setPrompt("")
       setFiles([])
+      setRefined(null)
     }
     setPhase("idle")
     window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 30)
   }
 
-  // the build log: one step at a time, then the preview
+  // the build log: one step at a time, then the preview (only auto-completes in standalone demo mode)
   React.useEffect(() => {
     if (phase !== "building") return
     const tl = gsap.timeline()
-    BUILD_STEPS.forEach((_, i) => tl.call(() => setStep(i + 1), undefined, (i + 1) * (reduced ? 0.35 : 0.72)))
-    tl.call(
-      () => {
-        if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
-        setPhase("done")
-      },
-      undefined,
-      "+=0.45",
-    )
+    BUILD_STEPS.forEach((_, i) => {
+      if (enableRefinement && i === BUILD_STEPS.length - 1) return
+      tl.call(() => setStep(i + 1), undefined, (i + 1) * (reduced ? 0.35 : 0.72))
+    })
+    if (!enableRefinement) {
+      tl.call(
+        () => {
+          if (cardRef.current) prevHeight.current = cardRef.current.offsetHeight
+          setPhase("done")
+        },
+        undefined,
+        "+=0.45",
+      )
+    }
     buildTl.current = tl
     return () => {
       tl.kill()
     }
-  }, [phase, reduced])
+  }, [phase, reduced, enableRefinement])
 
-  React.useEffect(() => () => window.clearTimeout(morphTimer.current), [])
+  React.useEffect(() => () => {
+    window.clearTimeout(morphTimer.current)
+    abortRef.current?.abort()
+  }, [])
 
   // the card morphs between its three bodies instead of jumping
   useIsoLayoutEffect(() => {
@@ -846,7 +968,7 @@ export default function MosaicPromptTemplate({
     let h = 0
     const size = () => {
       const r = sky.getBoundingClientRect()
-      const scale = Math.min(window.devicePixelRatio || 1, 1.5) * 0.75
+      const scale = Math.min(window.devicePixelRatio || 1, 1.25) * 0.5
       w = Math.max(1, Math.round(r.width * scale))
       h = Math.max(1, Math.round(r.height * scale))
       canvas.width = w
@@ -859,33 +981,62 @@ export default function MosaicPromptTemplate({
     ro.observe(sky)
 
     let visible = true
+    let tabHidden = typeof document !== "undefined" ? document.hidden : false
+    let raf = 0
+    let disposed = false
+    const t0 = performance.now()
+    let ptrOn = 0
+
+    const stopLoop = () => {
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+    }
+    const frame = (now: number) => {
+      raf = 0
+      if (disposed || !visible || tabHidden) return
+      if (!reduced || state.dirty) {
+        state.dirty = false
+        ptrOn += (state.ptrOn - ptrOn) * 0.08
+        const rAge = (now - state.rippleAt) / 1100
+        const rActive = UI_FEATURES.reactiveMosaic && !reduced && rAge >= 0 && rAge < 1
+        gl.uniform2f(U.res, w, h)
+        gl.uniform1f(U.time, reduced ? 12.0 : (now - t0) / 1000)
+        gl.uniform1f(U.mix, state.a + state.b)
+        gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1])
+        gl.uniform1f(U.ptrOn, reduced ? 0 : ptrOn)
+        gl.uniform1f(U.reactive, UI_FEATURES.reactiveMosaic && !reduced ? 1 : 0)
+        gl.uniform1f(U.ripple, rActive ? rAge : 0)
+        gl.uniform1f(U.rippleOn, rActive ? Math.sin(rAge * Math.PI) * (1 - rAge) : 0)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+      }
+      if (!reduced) raf = requestAnimationFrame(frame)
+    }
+    const startLoop = () => {
+      if (!disposed && visible && !tabHidden && !raf) raf = requestAnimationFrame(frame)
+    }
     const io = new IntersectionObserver(([e]) => {
       visible = e.isIntersecting
+      if (visible && !tabHidden) {
+        state.dirty = true
+        startLoop()
+      } else {
+        stopLoop()
+      }
     })
     io.observe(root)
-
-    const t0 = performance.now()
-    let raf = 0
-    let ptrOn = 0
-    const frame = (now: number) => {
-      raf = requestAnimationFrame(frame)
-      if (!visible) return
-      if (reduced && !state.dirty) return
-      state.dirty = false
-      ptrOn += (state.ptrOn - ptrOn) * 0.08
-      const rAge = (now - state.rippleAt) / 1100
-      const rActive = UI_FEATURES.reactiveMosaic && !reduced && rAge >= 0 && rAge < 1
-      gl.uniform2f(U.res, w, h)
-      gl.uniform1f(U.time, reduced ? 12.0 : (now - t0) / 1000)
-      gl.uniform1f(U.mix, state.a + state.b)
-      gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1])
-      gl.uniform1f(U.ptrOn, reduced ? 0 : ptrOn)
-      gl.uniform1f(U.reactive, UI_FEATURES.reactiveMosaic && !reduced ? 1 : 0)
-      gl.uniform1f(U.ripple, rActive ? rAge : 0)
-      gl.uniform1f(U.rippleOn, rActive ? Math.sin(rAge * Math.PI) * (1 - rAge * 0.4) : 0)
-      gl.drawArrays(gl.TRIANGLES, 0, 3)
+    const onVis = () => {
+      tabHidden = document.hidden
+      if (!tabHidden && visible) {
+        state.dirty = true
+        startLoop()
+      } else {
+        stopLoop()
+      }
     }
-    raf = requestAnimationFrame(frame)
+    document.addEventListener("visibilitychange", onVis)
+    startLoop()
 
     const move = (e: PointerEvent) => {
       const r = sky.getBoundingClientRect()
@@ -899,9 +1050,11 @@ export default function MosaicPromptTemplate({
     root.addEventListener("pointerleave", leave)
 
     return () => {
-      cancelAnimationFrame(raf)
+      disposed = true
+      stopLoop()
       ro.disconnect()
       io.disconnect()
+      document.removeEventListener("visibilitychange", onVis)
       root.removeEventListener("pointermove", move)
       root.removeEventListener("pointerleave", leave)
       gl.deleteBuffer(buf)
@@ -992,7 +1145,6 @@ export default function MosaicPromptTemplate({
               y: () => gsap.utils.random(-26, 26),
               scale: () => gsap.utils.random(0, 2.4),
               opacity: 0,
-              transformOrigin: "50% 50%",
             },
             { x: 0, y: 0, scale: 1, opacity: 1, duration: 1.5, stagger: { amount: 0.75, from: "random" } },
           )
@@ -1041,7 +1193,6 @@ export default function MosaicPromptTemplate({
             y: () => gsap.utils.random(-10, 10),
             opacity: 0,
             scale: 0,
-            transformOrigin: "50% 50%",
           }, {
             x: 0,
             y: 0,
@@ -1097,7 +1248,7 @@ export default function MosaicPromptTemplate({
         if (foot.length) {
           gsap.fromTo(
             foot,
-            { x: () => gsap.utils.random(-30, 30), y: () => gsap.utils.random(-6, 30), opacity: 0, scale: 0.2, transformOrigin: "50% 50%" },
+            { x: () => gsap.utils.random(-30, 30), y: () => gsap.utils.random(-6, 30), opacity: 0, scale: 0.2 },
             {
               x: 0,
               y: 0,
@@ -1299,7 +1450,7 @@ export default function MosaicPromptTemplate({
 
       <main>
         <section ref={heroRef} className="mpt-hero" aria-labelledby={ids.h1}>
-          <h1 id={ids.h1} className="mpt-h1">
+          <h1 id={ids.h1} className="mpt-h1" aria-label={headline.join(" ")}>
             <span className="mpt-sr">{headline.join(". ")}</span>
             {headline.map((line, i) => (
               <PixelText key={i} text={line} maxWidth={headWidth} />
@@ -1354,6 +1505,7 @@ export default function MosaicPromptTemplate({
                       value={prompt}
                       onChange={(e) => {
                         setPrompt(e.target.value)
+                        if (emptyError) setEmptyError(false)
                         if (UI_FEATURES.reactiveMosaic && !reduced) mixRef.current.rippleAt = performance.now()
                       }}
                       onFocus={() => setFocused(true)}
@@ -1454,6 +1606,7 @@ export default function MosaicPromptTemplate({
                         type="file"
                         multiple
                         accept="image/*,.pdf,.fig,.sketch"
+                        aria-label="Attach a sketch or screenshot"
                         className="mpt-sr"
                         tabIndex={-1}
                         onChange={(e) => {
@@ -1497,15 +1650,48 @@ export default function MosaicPromptTemplate({
                 </div>
               )}
 
+              {phase === "error" && (
+                <div className="mpt-error" role="alert">
+                  <span className="mpt-error-kicker mpt-enter">Couldn&apos;t refine brief</span>
+                  <p className="mpt-error-msg mpt-enter">{refineError?.message || "Something went wrong while contacting the backend."}</p>
+                  <div className="mpt-done-actions mpt-enter">
+                    <button type="button" className="mpt-ghost" onClick={() => reset(true)}>
+                      Edit request
+                    </button>
+                    <button type="button" className="mpt-solid" onClick={() => runRefinement(built.prompt || prompt.trim())}>
+                      Retry
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {phase === "done" && (
-                <div className="mpt-done">
+                <div className={refined ? "mpt-done mpt-done-refined" : "mpt-done"}>
                   <div className="mpt-done-copy">
                     <span className="mpt-done-kicker mpt-enter">
                       <PixelIcon name="check" /> Brief ready
                     </span>
                     <p className="mpt-done-title mpt-enter">{built.name}</p>
-                    <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
+                    {refined && UI_FEATURES.beforeAfterSlider ? (
+                      <div className="mpt-enter">
+                        <BeforeAfterSlider beforeText={built.prompt} afterText={refined.refined_prompt} />
+                      </div>
+                    ) : refined ? (
+                      <pre className="mpt-refined-pre mpt-enter">{refined.refined_prompt}</pre>
+                    ) : (
+                      <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
+                    )}
                     <div className="mpt-done-actions mpt-enter">
+                      {refined && (
+                        <>
+                          <button type="button" className="mpt-ghost" onClick={copyRefined} aria-live="polite">
+                            {copied ? "Copied" : "Copy"}
+                          </button>
+                          <button type="button" className="mpt-ghost" onClick={downloadRefined}>
+                            Download .md
+                          </button>
+                        </>
+                      )}
                       <button type="button" className="mpt-ghost" onClick={() => reset(true)}>
                         Refine request
                       </button>
@@ -1514,7 +1700,8 @@ export default function MosaicPromptTemplate({
                       </button>
                     </div>
                   </div>
-                  <div className="mpt-device mpt-enter" data-kind={/mobile|phone/i.test(built.platform) ? "phone" : "screen"} aria-hidden="true">
+                  {!refined && (
+                    <div className="mpt-device mpt-enter" data-kind={/mobile|phone/i.test(built.platform) ? "phone" : "screen"} aria-hidden="true">
                     <div className="mpt-device-top">
                       <i />
                       <span>{built.name}</span>
@@ -1538,6 +1725,7 @@ export default function MosaicPromptTemplate({
                       <i />
                     </div>
                   </div>
+                  )}
                 </div>
               )}
             </form>
@@ -1577,6 +1765,55 @@ export default function MosaicPromptTemplate({
             <p className="mpt-hint">
               <kbd>Enter</kbd> to analyze <span aria-hidden="true">/</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> for new brief
             </p>
+            {emptyError && phase === "idle" && (
+              <p className="mpt-empty-msg" role="alert">
+                Describe your project first so OneAsk can analyze it.
+              </p>
+            )}
+            {enableRefinement && (
+              <div className="mpt-history-wrap">
+                <button
+                  type="button"
+                  className="mpt-history-toggle"
+                  aria-expanded={historyOpen}
+                  aria-controls={uid + "-history"}
+                  onClick={() => setHistoryOpen((o) => !o)}
+                >
+                  History ({history.length})
+                </button>
+                {historyOpen && (
+                  <div id={uid + "-history"} className="mpt-history-panel" role="region" aria-label="Saved brief history">
+                    {history.length === 0 ? (
+                      <p className="mpt-history-empty">No saved briefs yet. Refined briefs are stored locally here.</p>
+                    ) : (
+                      <ul className="mpt-history-list">
+                        {history.map((entry) => (
+                          <li key={entry.id} className="mpt-history-item">
+                            <div className="mpt-history-copy">
+                              <strong>{entry.name}</strong>
+                              <span>{entry.original}</span>
+                            </div>
+                            <div className="mpt-history-actions">
+                              <button type="button" className="mpt-history-btn" onClick={() => reopenHistoryEntry(entry)}>
+                                Open
+                              </button>
+                              <button
+                                type="button"
+                                className="mpt-history-btn mpt-history-del"
+                                aria-label={`Delete brief ${entry.name}`}
+                                onClick={() => deleteHistoryEntry(entry.id)}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <button type="button" className="mpt-cue" onClick={() => go("pricing")} aria-label="Scroll to examples">
@@ -1590,7 +1827,7 @@ export default function MosaicPromptTemplate({
               <span className="mpt-kicker">
                 <i /> Examples
               </span>
-              <h2 id={ids.price} className="mpt-h2">
+              <h2 id={ids.price} className="mpt-h2" aria-label={pricingTitle}>
                 <span className="mpt-sr">{pricingTitle}</span>
                 <PixelText text={pricingTitle} className="mpt-sec-title" />
               </h2>
@@ -1662,7 +1899,7 @@ export default function MosaicPromptTemplate({
               <span className="mpt-kicker">
                 <i /> Features
               </span>
-              <h2 id={ids.feat} className="mpt-h2">
+              <h2 id={ids.feat} className="mpt-h2" aria-label={featuresTitle}>
                 <span className="mpt-sr">{featuresTitle}</span>
                 <PixelText text={featuresTitle} className="mpt-sec-title" />
               </h2>
@@ -1719,18 +1956,18 @@ export default function MosaicPromptTemplate({
 /* ------------------------------------------------------------------ */
 
 const MPT_CSS = `
-.mpt-root{--mpt-bg:#050506;--mpt-fg:#f5f5f6;--mpt-mute:#a3a3ab;--mpt-dim:#77777f;--mpt-line:rgba(214,228,255,.13);--mpt-glass:rgba(32,32,36,.62);--mpt-pxs:clamp(3.4px,min(.62vw + 1.6px,1.05svh + .9px),8.2px);position:relative;isolation:isolate;min-height:var(--mpt-h);background:var(--mpt-bg);color:var(--mpt-fg);overflow-x:clip;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-align:left;line-height:1.5}
+.mpt-root{--mpt-bg:#050506;--mpt-fg:#f5f5f6;--mpt-mute:#b8b8c2;--mpt-dim:#94949e;--mpt-line:rgba(214,228,255,.13);--mpt-glass:rgba(32,32,36,.62);--mpt-ease:cubic-bezier(.16,1,.3,1);--mpt-dur-fast:220ms;--mpt-dur-mid:340ms;--mpt-dur-morph:600ms;--mpt-pxs:clamp(3.4px,min(.62vw + 1.6px,1.05svh + .9px),8.2px);position:relative;isolation:isolate;min-height:var(--mpt-h);background:var(--mpt-bg);color:var(--mpt-fg);overflow-x:clip;font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-align:left;line-height:1.5}
 .mpt-root :where(svg,canvas,img){display:block;max-width:none}
 .mpt-root :where(button){font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .mpt-root :where(h1,h2,h3,p,ul,ol,li,figure){margin:0;padding:0}
 .mpt-root :where(ul,ol){list-style:none}
-.mpt-root :where(button,textarea,a):focus-visible{outline:2px solid var(--mpt-a2);outline-offset:3px;border-radius:8px}
+.mpt-root :where(button,textarea,a,input,[role="slider"]):focus-visible{outline:2px solid var(--mpt-a2);outline-offset:3px;border-radius:8px}
 .mpt-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 
 .mpt-sky{position:sticky;top:0;height:var(--mpt-h);margin-bottom:calc(var(--mpt-h) * -1);z-index:0;overflow:hidden;background:radial-gradient(60% 50% at 50% 55%,#2a2b33,transparent 70%),radial-gradient(80% 60% at 80% 120%,#2b1b2b,transparent 70%),#050506}
 .mpt-canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity 1.2s ease}
 .mpt-root[data-sky="webgl"] .mpt-canvas{opacity:1}
-.mpt-grain{position:absolute;inset:0;width:100%;height:100%;background:linear-gradient(180deg,rgba(5,5,6,.55),transparent 18%,transparent 70%,rgba(5,5,6,.6));pointer-events:none}
+.mpt-grain{position:absolute;inset:0;width:100%;height:100%;background:radial-gradient(62% 50% at 50% 42%,rgba(5,5,6,.28),transparent 72%),linear-gradient(180deg,rgba(5,5,6,.62),transparent 20%,transparent 68%,rgba(5,5,6,.68));pointer-events:none}
 
 .mpt-header{position:sticky;top:0;z-index:30;height:0}
 .mpt-bar{position:relative;display:flex;align-items:center;justify-content:space-between;gap:16px;height:72px;padding:0 clamp(18px,4.6vw,64px);transition:background-color .4s ease,box-shadow .4s ease,backdrop-filter .4s ease}
@@ -1755,7 +1992,7 @@ const MPT_CSS = `
 .mpt-h1{display:flex;flex-direction:column;align-items:center;gap:calc(var(--mpt-pxs) * 2.1);color:#fff;filter:drop-shadow(0 4px 22px rgba(0,0,0,.55));cursor:default}
 .mpt-ptext{height:auto;overflow:visible;fill:currentColor}
 .mpt-h1 .mpt-ptext{width:min(calc(var(--mpt-pxs) * var(--w)),calc(min(100cqi - 32px,1100px) * var(--w) / var(--wmax)))}
-.mpt-px{transition:fill .7s ease}
+.mpt-px{transform-box:fill-box;transform-origin:center;transition:fill .7s ease}
 .mpt-px.is-lit{fill:var(--mpt-a2);transition:fill .25s ease}
 
 .mpt-composer-wrap{width:min(720px,100%);display:flex;flex-direction:column;align-items:center;gap:14px}
@@ -1807,28 +2044,29 @@ const MPT_CSS = `
 @keyframes mpt-ready{50%{box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 26px var(--mpt-glow),0 0 0 6px rgba(255,255,255,.04)}}
 .mpt-send:hover{transform:scale(1.07)}
 .mpt-send:active{transform:scale(.94)}
-.mpt-hint{font-size:12px;color:var(--mpt-mute);letter-spacing:.01em;text-shadow:0 1px 8px rgba(0,0,0,.8)}
-.mpt-hint kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:5px;background:rgba(20,20,24,.7);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);color:#e2e2e7}
-.mpt-missing-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;width:100%}
-.mpt-missing-chip{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;color:#d8d8e0;background:rgba(32,32,36,.52);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16),0 4px 14px rgba(0,0,0,.28);transition:color .2s,background .2s,box-shadow .2s,transform .2s}
+.mpt-hint{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;background:rgba(8,8,12,.58);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);font-size:12px;color:#d6d6de;letter-spacing:.01em;text-shadow:0 1px 6px rgba(0,0,0,.7)}
+.mpt-hint kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:5px;background:rgba(28,28,34,.85);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);color:#f2f2f7}
+.mpt-missing-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;width:100%;animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
+.mpt-missing-chip{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;color:#d8d8e0;background:rgba(32,32,36,.52);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16),0 4px 14px rgba(0,0,0,.28);transition:color var(--mpt-dur-fast) var(--mpt-ease),background var(--mpt-dur-fast) var(--mpt-ease),box-shadow var(--mpt-dur-fast) var(--mpt-ease),transform var(--mpt-dur-fast) var(--mpt-ease)}
 .mpt-missing-chip:hover{color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(169,220,255,.45),0 6px 18px rgba(0,0,0,.32)}
 .mpt-missing-chip:active{transform:scale(.96)}
-.mpt-meter{display:inline-flex;align-items:center;gap:10px;padding:5px 11px;border-radius:999px;background:rgba(20,20,24,.46);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.12);font-size:11.5px;font-weight:550;letter-spacing:.02em;color:var(--mpt-mute);text-shadow:0 1px 6px rgba(0,0,0,.6)}
+.mpt-meter{display:inline-flex;align-items:center;gap:10px;padding:5px 11px;border-radius:999px;background:rgba(20,20,24,.46);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.12);font-size:11.5px;font-weight:550;letter-spacing:.02em;color:var(--mpt-mute);text-shadow:0 1px 6px rgba(0,0,0,.6);animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
 .mpt-meter-bar{display:inline-flex;align-items:center;gap:4px}
-.mpt-meter-bar i{display:block;width:20px;height:5px;border-radius:1.5px;background:rgba(255,255,255,.14);transition:background-color .35s ease,box-shadow .35s ease,transform .35s cubic-bezier(.16,1,.3,1)}
+.mpt-meter-bar i{display:block;width:20px;height:5px;border-radius:1.5px;background:rgba(255,255,255,.14);transition:background-color var(--mpt-dur-mid) var(--mpt-ease),box-shadow var(--mpt-dur-mid) var(--mpt-ease),transform var(--mpt-dur-mid) var(--mpt-ease)}
 .mpt-meter-bar i[data-filled="true"]{background:var(--mpt-a2);box-shadow:0 0 8px var(--mpt-glow)}
 .mpt-meter[data-level="vague"] .mpt-meter-bar i[data-filled="true"]{background:#f4b860;box-shadow:0 0 8px rgba(244,184,96,.38)}
 .mpt-meter[data-level="vague"] .mpt-meter-label{color:#f4d3a1}
 .mpt-meter[data-level="mid"] .mpt-meter-label{color:var(--mpt-a2)}
 .mpt-meter[data-level="clear"] .mpt-meter-bar i[data-filled="true"]{background:var(--mpt-a1);box-shadow:0 0 10px var(--mpt-glow)}
 .mpt-meter[data-level="clear"] .mpt-meter-label{color:#fff}
-.mpt-morph{position:absolute;inset:18px 20px auto 22px;height:66px;display:grid;grid-template-columns:repeat(16,minmax(0,1fr));grid-template-rows:repeat(3,1fr);gap:5px;pointer-events:none;z-index:4;overflow:hidden}
-.mpt-morph i{display:block;border-radius:3px;background:rgba(169,220,255,.55);will-change:transform,opacity;animation:mpt-morph-burst .62s cubic-bezier(.16,1,.3,1) var(--dl,0ms) forwards}
-.mpt-morph i[data-tone="0"]{background:rgba(232,246,255,.72)}
-.mpt-morph i[data-tone="1"]{background:rgba(169,220,255,.62)}
-.mpt-morph i[data-tone="2"]{background:rgba(153,178,220,.48)}
-.mpt-morph i[data-tone="3"]{background:rgba(245,224,199,.45)}
-@keyframes mpt-morph-burst{0%{opacity:.95;transform:translate3d(0,0,0) scale(1)}45%{opacity:.78;transform:translate3d(calc(var(--dx,0px) * .5),calc(var(--dy,0px) * .5),0) scale(.86)}100%{opacity:0;transform:translate3d(var(--dx,0px),var(--dy,0px),0) scale(.25)}}
+.mpt-morph{position:absolute;inset:18px 20px 18px 22px;max-height:68px;display:grid;grid-template-columns:repeat(16,minmax(0,1fr));grid-template-rows:repeat(3,1fr);gap:5px;pointer-events:none;z-index:4;overflow:hidden;contain:layout paint;backface-visibility:hidden}
+.mpt-morph i{display:block;border-radius:3px;background:rgba(169,220,255,.5);opacity:0;will-change:transform,opacity;backface-visibility:hidden;animation:mpt-morph-burst var(--mpt-dur-morph) var(--mpt-ease) var(--dl,0ms) both}
+.mpt-morph i[data-tone="0"]{background:rgba(232,246,255,.68)}
+.mpt-morph i[data-tone="1"]{background:rgba(169,220,255,.56)}
+.mpt-morph i[data-tone="2"]{background:rgba(153,178,220,.44)}
+.mpt-morph i[data-tone="3"]{background:rgba(245,224,199,.40)}
+@keyframes mpt-ui-in{from{opacity:0;transform:translate3d(0,6px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@keyframes mpt-morph-burst{0%{opacity:.9;transform:translate3d(0,0,0) scale(1)}45%{opacity:.72;transform:translate3d(calc(var(--dx,0px) * .5),calc(var(--dy,0px) * .5),0) scale(.86)}100%{opacity:0;transform:translate3d(var(--dx,0px),var(--dy,0px),0) scale(.25)}}
 
 .mpt-build{display:flex;flex-direction:column;gap:14px;padding:2px 6px 0 0}
 .mpt-build-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
@@ -1854,6 +2092,40 @@ const MPT_CSS = `
 .mpt-ghost:active,.mpt-solid:active{transform:translateY(1px)}
 
 .mpt-done{display:grid;grid-template-columns:1fr auto;gap:22px;align-items:center}
+.mpt-done-refined{grid-template-columns:minmax(0,1fr)}
+.mpt-error{display:flex;flex-direction:column;gap:10px;padding:4px 4px 2px}
+.mpt-error-kicker{font-size:12px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:#f7b277}
+.mpt-error-msg{font-size:14px;line-height:1.55;color:#e0e0e7}
+.mpt-refined-pre{margin:4px 0 0;padding:14px 16px;border-radius:14px;background:rgba(12,12,16,.55);box-shadow:inset 0 0 0 1px rgba(214,228,255,.12);font:inherit;font-size:13.5px;line-height:1.55;color:#e6e6ee;white-space:pre-wrap;word-break:break-word;max-height:280px;overflow:auto}
+.mpt-compare{position:relative;width:100%;min-height:220px;max-height:320px;border-radius:16px;overflow:hidden;background:rgba(12,12,16,.58);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16);margin-top:4px;contain:layout paint}
+.mpt-compare-layer{position:absolute;inset:0;padding:34px 16px 14px;overflow:auto;scrollbar-width:thin}
+.mpt-compare-after{background:linear-gradient(180deg,rgba(95,178,242,.08),rgba(12,12,16,.52))}
+.mpt-compare-before{background:rgba(20,20,26,.94);clip-path:inset(0 calc(100% - var(--split,45%)) 0 0);transition:clip-path var(--mpt-dur-fast) var(--mpt-ease);will-change:clip-path}
+.mpt-compare[data-dragging="true"] .mpt-compare-before{transition:none}
+.mpt-compare-tag{position:absolute;top:10px;font-size:10.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;pointer-events:none}
+.mpt-compare-tag-before{left:12px;color:#d6d6de;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.mpt-compare-tag-after{right:12px;color:var(--mpt-ink);background:linear-gradient(160deg,var(--mpt-a1),var(--mpt-a2))}
+.mpt-compare-text{margin:0;font:inherit;font-size:13px;line-height:1.55;color:#e6e6ee;white-space:pre-wrap;word-break:break-word}
+.mpt-compare-handle{position:absolute;top:0;bottom:0;left:var(--split,45%);width:28px;transform:translateX(-50%);display:grid;place-items:center;cursor:ew-resize;touch-action:none;z-index:3;transition:left var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-compare[data-dragging="true"] .mpt-compare-handle{transition:none}
+.mpt-compare-handle::before{content:"";position:absolute;top:0;bottom:0;left:50%;width:1.5px;transform:translateX(-50%);background:linear-gradient(180deg,rgba(232,246,255,.2),rgba(169,220,255,.85),rgba(232,246,255,.2));box-shadow:0 0 12px var(--mpt-glow)}
+.mpt-compare-grip{position:relative;width:24px;height:36px;border-radius:999px;display:flex;align-items:center;justify-content:center;gap:3px;background:rgba(28,28,36,.82);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.32),0 6px 18px rgba(0,0,0,.45)}
+.mpt-compare-grip i{display:block;width:1.5px;height:12px;border-radius:2px;background:var(--mpt-a1)}
+.mpt-empty-msg{font-size:12.5px;color:#f7c597;padding:4px 12px;border-radius:999px;background:rgba(36,22,12,.68);box-shadow:inset 0 0 0 1px rgba(244,184,96,.3);animation:mpt-ui-in var(--mpt-dur-fast) var(--mpt-ease) both}
+.mpt-history-wrap{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%}
+.mpt-history-toggle{height:30px;padding:0 13px;border-radius:999px;font-size:12px;font-weight:550;color:#d6d6de;background:rgba(20,20,26,.54);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.14);transition:color var(--mpt-dur-fast) var(--mpt-ease),background var(--mpt-dur-fast) var(--mpt-ease),box-shadow var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-history-toggle:hover{color:#fff;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(169,220,255,.35)}
+.mpt-history-panel{width:100%;max-height:240px;overflow:auto;padding:12px;border-radius:16px;background:rgba(16,16,22,.82);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.14),0 18px 46px rgba(0,0,0,.45);animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
+.mpt-history-empty{font-size:13px;color:var(--mpt-mute);text-align:center;padding:10px 8px}
+.mpt-history-list{display:grid;gap:8px}
+.mpt-history-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 11px;border-radius:11px;background:rgba(255,255,255,.04);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.mpt-history-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.mpt-history-copy strong{font-size:13px;font-weight:600;color:#fff}
+.mpt-history-copy span{font-size:12px;color:var(--mpt-mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:440px}
+.mpt-history-actions{display:flex;gap:6px;flex:none}
+.mpt-history-btn{height:28px;padding:0 10px;border-radius:8px;font-size:12px;font-weight:550;color:#e6e6ee;background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);transition:background var(--mpt-dur-fast) var(--mpt-ease),color var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-history-btn:hover{background:rgba(255,255,255,.16);color:#fff}
+.mpt-history-del:hover{background:rgba(239,68,68,.24);color:#fecaca}
 .mpt-done-copy{display:flex;flex-direction:column;gap:8px;min-width:0}
 .mpt-done-kicker{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mpt-a2)}
 .mpt-done-kicker .mpt-picon{width:12px;height:12px;fill:currentColor}
@@ -1911,7 +2183,7 @@ const MPT_CSS = `
 .mpt-plan-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .mpt-plan h3{font-size:19px;font-weight:600;letter-spacing:-.015em}
 .mpt-badge{font-size:11px;font-weight:650;letter-spacing:.04em;padding:4px 9px;border-radius:999px;color:var(--mpt-ink);background:linear-gradient(160deg,var(--mpt-a1),var(--mpt-a2))}
-.mpt-plan-blurb{font-size:14px;color:#acadb5;min-height:2.6em}
+.mpt-plan-blurb{font-size:14px;color:#c6c7cf;min-height:2.6em}
 .mpt-price{display:flex;align-items:flex-end;gap:10px;margin:6px 0 4px}
 .mpt-price-num{font-size:clamp(40px,4.4vw,52px);font-weight:650;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
 .mpt-price-per{display:flex;flex-direction:column;font-size:13px;color:#b8b8bf;line-height:1.3;padding-bottom:4px}
@@ -1945,7 +2217,10 @@ const MPT_CSS = `
 .mpt-sheet-panel{display:grid;gap:4px;padding:12px;border-radius:18px;background:rgba(20,20,24,.92);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 20px 50px rgba(0,0,0,.5)}
 .mpt-sheet .mpt-link{text-align:left;padding:12px;font-size:16px}
 .mpt-cta-wide{width:100%;margin-top:6px}
-.mpt-hero{padding-top:84px;gap:30px;--mpt-pxs:6px}
+.mpt-hero{padding:84px 22px 88px;gap:30px;--mpt-pxs:5.6px}
+.mpt-h1 .mpt-ptext{width:min(calc(var(--mpt-pxs) * var(--w)),calc(min(100cqi - 44px,1100px) * var(--w) / var(--wmax)))}
+.mpt-section{padding-inline:22px}
+.mpt-sec-title{width:min(calc(var(--mpt-pxs) * .8 * var(--w)),calc(100cqi - 24px))}
 .mpt-composer{padding:18px 14px 14px 18px;border-radius:22px}
 .mpt-tools{flex-direction:column;align-items:stretch;gap:14px;margin-top:16px}
 .mpt-right{justify-content:flex-end}

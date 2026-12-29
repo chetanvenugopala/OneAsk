@@ -54,6 +54,7 @@ export default function Demo() {
       pricingLede="Pick an example and watch it become a clear brief."
       currency=""
       footerNote="Clear briefs. Better builds."
+      enableRefinement
     />
   )
 }

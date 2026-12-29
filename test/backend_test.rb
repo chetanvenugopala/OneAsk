@@ -334,4 +334,55 @@ class OneAskBackendTest < Minitest::Test
     assert_equal 404, status
     assert_equal "client_link_not_found", payload.dig("error", "code")
   end
+
+  def test_refine_validates_input_and_rate_limits
+    limiter = OneAsk::RateLimiter.new(max_requests: 2, window_seconds: 60)
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "refine.sqlite3"),
+      admin_token: ADMIN,
+      rate_limiter: limiter,
+      refiner: ->(text) {
+        {
+          "goal" => "Launch a clear website brief",
+          "context" => text,
+          "requirements" => ["Booking flow", "Mobile-friendly layout"],
+          "output_format" => "Markdown project brief",
+          "open_questions" => ["What is the target budget?"]
+        }
+      }
+    )
+
+    status, payload = json_response(app.call("POST", "/api/refine", {}, JSON.generate(prompt: "   "), "10.0.0.1"))
+    assert_equal 422, status
+    assert_equal "validation_error", payload.dig("error", "code")
+
+    status, payload = json_response(app.call("POST", "/api/refine", {}, JSON.generate(prompt: SOURCE), "10.0.0.1"))
+    assert_equal 200, status
+    assert_equal "Launch a clear website brief", payload.dig("result", "goal")
+    assert_includes payload.dig("result", "refined_prompt"), "## Goal"
+    assert_includes payload.dig("result", "refined_prompt"), "## Open questions"
+
+    # Third request from the same IP hits the rate limit.
+    status, headers, body = app.call("POST", "/api/refine", {}, JSON.generate(prompt: SOURCE), "10.0.0.1")
+    assert_equal 429, status
+    assert headers["Retry-After"].to_i >= 1
+    assert_equal "rate_limited", JSON.parse(body).dig("error", "code")
+  end
+
+  def test_refine_rejects_oversized_prompt_and_missing_api_key
+    previous_key = ENV["OPENAI_API_KEY"]
+    ENV.delete("OPENAI_API_KEY")
+    app = OneAsk::App.new(db_path: File.join(@directory, "refine-no-key.sqlite3"), admin_token: ADMIN)
+
+    too_long = "a" * (OneAsk::App::MAX_REFINE_CHARS + 1)
+    status, payload = json_response(app.call("POST", "/api/refine", {}, JSON.generate(prompt: too_long), "10.0.0.2"))
+    assert_equal 422, status
+    assert_equal "validation_error", payload.dig("error", "code")
+
+    status, payload = json_response(app.call("POST", "/api/refine", {}, JSON.generate(prompt: SOURCE), "10.0.0.2"))
+    assert_equal 503, status
+    assert_equal "ai_not_configured", payload.dig("error", "code")
+  ensure
+    previous_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_key
+  end
 end

@@ -37,7 +37,7 @@ end
 
 api_handler = OneAskApiHandler.new(proc do |request, response|
   origin = request["Origin"]
-  allowed_origins = [allowed_origin, "http://127.0.0.1:5173"].compact
+  allowed_origins = [allowed_origin, "http://127.0.0.1:5173", "http://localhost:5174", "http://127.0.0.1:5174"].compact
   if origin && allowed_origins.include?(origin)
     response["Access-Control-Allow-Origin"] = origin
     response["Vary"] = "Origin"
@@ -47,7 +47,8 @@ api_handler = OneAskApiHandler.new(proc do |request, response|
   response["X-Content-Type-Options"] = "nosniff"
   response["Cache-Control"] = "no-store"
   response["Allow"] = "GET, HEAD, POST, PATCH, DELETE, OPTIONS"
-  status, headers, body = app.call(request.request_method, request.path, request.header.transform_values(&:first), request.body)
+  client_ip = request.peeraddr ? request.peeraddr[3] : "unknown"
+  status, headers, body = app.call(request.request_method, request.path, request.header.transform_values(&:first), request.body, client_ip)
   response.status = status
   headers.each { |key, value| response[key] = value }
   response.body = body

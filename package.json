@@ -9,6 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test:frontend": "node --test test/frontend.test.mjs",
     "backend": "bundle exec ruby backend/server.rb",
     "test:backend": "bundle exec ruby test/backend_test.rb"
   },
