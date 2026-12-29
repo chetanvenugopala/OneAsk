@@ -2086,15 +2086,15 @@ const MPT_CSS = `
 .mpt-root :where(ul,ol){list-style:none}
 .mpt-root :where(button,textarea,a,input,[role="slider"]):focus-visible{outline:2px solid var(--mpt-a2);outline-offset:3px;border-radius:8px}
 .mpt-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:32px;height:40px;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity .16s ease}
+.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:20px;height:26px;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity .16s ease}
 .mpt-cursor[data-visible="true"]{opacity:1}
 .mpt-root[data-cursor-active="true"],.mpt-root[data-cursor-active="true"] *{cursor:none!important}
-.mpt-cursor-arrow{display:block;width:32px;height:40px;overflow:visible;transform-origin:3px 3px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 5px var(--mpt-glow));transition:transform .18s cubic-bezier(.16,1,.3,1),filter .18s ease}
+.mpt-cursor-arrow{display:block;width:20px;height:26px;overflow:visible;transform-origin:2px 2px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 5px var(--mpt-glow));transition:transform .18s cubic-bezier(.16,1,.3,1),filter .18s ease}
 .mpt-cursor-outline{fill:#f4f5f8;stroke:#11131a;stroke-width:2.4;stroke-linejoin:round}
 .mpt-cursor-detail{fill:none;stroke:var(--mpt-a2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .mpt-cursor-pixel{fill:var(--mpt-a2);filter:drop-shadow(0 0 3px var(--mpt-glow))}
-.mpt-cursor[data-interactive="true"] .mpt-cursor-arrow{transform:scale(1.12) rotate(-4deg);filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 8px var(--mpt-glow))}
-.mpt-cursor[data-pressed="true"] .mpt-cursor-arrow{transform:scale(.92)}
+.mpt-cursor[data-interactive="true"] .mpt-cursor-arrow{transform:scale(1.06) rotate(-4deg);filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 7px var(--mpt-glow))}
+.mpt-cursor[data-pressed="true"] .mpt-cursor-arrow{transform:scale(.96)}
 .mpt-root[data-motion="reduced"] .mpt-cursor-arrow{transition:none}
 
 .mpt-sky{position:sticky;top:0;height:var(--mpt-h);margin-bottom:calc(var(--mpt-h) * -1);z-index:0;overflow:hidden;background:radial-gradient(60% 50% at 50% 55%,#2a2b33,transparent 70%),radial-gradient(80% 60% at 80% 120%,#2b1b2b,transparent 70%),#050506}
