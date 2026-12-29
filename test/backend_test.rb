@@ -4,6 +4,7 @@ require "sqlite3"
 require "tmpdir"
 require "webrick"
 require_relative "../backend/oneask"
+require_relative "../backend/http_server"
 
 class OneAskBackendTest < Minitest::Test
   ADMIN = "test-admin-token-that-is-long-enough-for-a-real-secret"
@@ -53,6 +54,30 @@ class OneAskBackendTest < Minitest::Test
     status, payload = json_response(request("GET", "/api/briefs", authenticated: false))
     assert_equal 401, status
     assert_equal "unauthorized", payload.dig("error", "code")
+  end
+
+  def test_http_server_rejects_oversized_bodies_while_reading_them
+    server = OneAsk::HTTPServer.new(
+      BindAddress: "127.0.0.1",
+      Port: 0,
+      AccessLog: [],
+      Logger: WEBrick::Log.new(File::NULL, WEBrick::Log::FATAL)
+    )
+    dispatched = false
+    server.mount_proc("/") { |_request, _response| dispatched = true }
+    thread = Thread.new { server.start }
+    sleep 0.05
+    port = server.listeners.first.addr[1]
+    request = Net::HTTP::Post.new("/api/briefs")
+    request.body = JSON.generate(source_text: "x" * OneAsk::App::MAX_BODY_BYTES)
+
+    response = Net::HTTP.start("127.0.0.1", port) { |http| http.request(request) }
+
+    assert_equal "413", response.code
+    refute dispatched
+  ensure
+    server&.shutdown
+    thread&.join
   end
 
   def test_brief_creation_rejects_empty_source
@@ -135,6 +160,69 @@ class OneAskBackendTest < Minitest::Test
     previous_api_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_api_key
   end
 
+  def test_local_extraction_does_not_confirm_questions_or_negated_features
+    previous_api_key = ENV.delete("OPENAI_API_KEY")
+    app = OneAsk::App.new(db_path: File.join(@directory, "questions.sqlite3"), admin_token: ADMIN)
+    headers = { "Authorization" => "Bearer #{ADMIN}" }
+    status, _headers, response = app.call(
+      "POST", "/api/briefs", headers,
+      JSON.generate(source_text: "Should we add online payments?")
+    )
+    assert_equal 201, status
+    features = JSON.parse(response).dig("brief", "items").find { |item| item["key"] == "features" }
+    assert_equal "missing", features["status"]
+
+    status, _headers, response = app.call(
+      "POST", "/api/briefs", headers,
+      JSON.generate(source_text: "We do not need online payments.")
+    )
+    assert_equal 201, status
+    features = JSON.parse(response).dig("brief", "items").find { |item| item["key"] == "features" }
+    assert_equal "assumption", features["status"]
+    assert_equal "We do not need online payments.", features["evidence_quote"]
+  ensure
+    previous_api_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_api_key
+  end
+
+  def test_natural_language_uncertainty_answers_become_assumptions
+    brief = create_brief
+    token = create_share_token(brief["id"])
+
+    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience", answer: "I'm not sure who the audience is yet."
+    }))
+
+    assert_equal 200, status
+    assert_equal ["audience"], payload.dig("client_view", "pending_approvals").map { |item| item["key"] }
+    item = payload.dig("client_view", "pending_approvals").first
+    assert_equal "I'm not sure who the audience is yet.", item["value"]
+    db = SQLite3::Database.new(@db_path)
+    assert_equal 1, db.get_first_value("SELECT not_sure FROM answers WHERE brief_id = ? AND item_key = ?", [brief["id"], "audience"])
+  ensure
+    db&.close
+  end
+
+  def test_item_update_rolls_back_if_brief_metadata_update_fails
+    brief = create_brief
+    original_updated_at = brief["updated_at"]
+    db = SQLite3::Database.new(@db_path)
+    db.execute("CREATE TRIGGER fail_brief_timestamp BEFORE UPDATE OF updated_at ON briefs BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
+    db.close
+
+    status, payload = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/purpose", data: {
+      status: "missing"
+    }))
+
+    assert_equal 500, status
+    assert_equal "internal_error", payload.dig("error", "code")
+    updated = json_response(request("GET", "/api/briefs/#{brief['id']}"))[1].fetch("brief")
+    purpose = updated.fetch("items").find { |item| item["key"] == "purpose" }
+    assert_equal "confirmed", purpose["status"]
+    assert_equal original_updated_at, updated["updated_at"]
+  ensure
+    db&.close unless db&.closed?
+  end
+
   def test_configured_llm_extraction_uses_provider_and_keeps_exact_quote
     server = WEBrick::HTTPServer.new(
       BindAddress: "127.0.0.1",
@@ -179,6 +267,26 @@ class OneAskBackendTest < Minitest::Test
     previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
     server&.shutdown
     thread&.join
+  end
+
+  def test_configured_remote_http_extraction_endpoint_is_rejected
+    previous = {
+      "OPENAI_API_KEY" => ENV["OPENAI_API_KEY"],
+      "OPENAI_BASE_URL" => ENV["OPENAI_BASE_URL"]
+    }
+    ENV["OPENAI_API_KEY"] = "test-provider-key"
+    ENV["OPENAI_BASE_URL"] = "http://api.example.test/v1"
+    app = OneAsk::App.new(db_path: File.join(@directory, "http-provider.sqlite3"), admin_token: ADMIN)
+
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: SOURCE)
+    ))
+
+    assert_equal 503, status
+    assert_equal "extraction_configuration_error", payload.dig("error", "code")
+  ensure
+    previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
   end
 
   def test_share_token_is_hashed_and_answers_advance_one_question_at_a_time

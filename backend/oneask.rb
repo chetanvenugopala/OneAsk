@@ -3,6 +3,7 @@ require "securerandom"
 require "digest"
 require "openssl"
 require "fileutils"
+require "ipaddr"
 require "sqlite3"
 require "net/http"
 require "uri"
@@ -36,6 +37,9 @@ module OneAsk
     "budget" => /\b(?:budget|cost|price|spend|currency)\b|[$€£₹]\s?\d|\b(?:USD|INR|EUR|GBP)\s?\d/i,
     "maintenance" => /\b(?:maint(?:ain|enance)|updat(?:e|es|ed|ing)|support|manage after|ongoing)\b/i
   }.freeze
+  UNCERTAIN_LANGUAGE = /\b(?:not sure|not certain|unsure|don't know|do not know|no idea|maybe|probably|perhaps|possibly|i think|we think|might|may want|undecided|not decided|haven't decided|have not decided|wonder if|whether)\b/i
+  NEGATIVE_LANGUAGE = /\b(?:no|not|never|don't|do not|doesn't|does not|isn't|is not|aren't|are not|without|won't|will not|needn't|need not|cannot|can't|exclude|excluding)\b/i
+  QUESTION_LANGUAGE = /\?|\A\s*(?:do|does|did|is|are|was|were|can|could|would|should|what|which|who|where|when|how|why)\b/i
 
   DELIVERABLES = [
     { key: "requirements", title: "Approved project requirements" },
@@ -325,7 +329,7 @@ module OneAsk
       value = fact["value"].to_s.strip
       quote = fact["quote"].to_s
       return ["missing", nil, nil] if value.empty? || quote.empty? || !source.include?(quote)
-      status = if fact["status"].to_s.downcase == "assumption" || quote.match?(/\b(?:not sure|unsure|maybe|probably|i think|might|perhaps|possibly|undecided|not decided|haven't decided|have not decided)\b/i)
+      status = if fact["status"].to_s.downcase == "assumption" || uncertain_language?(quote)
                  "assumption"
                else
                  "confirmed"
@@ -339,6 +343,9 @@ module OneAsk
       base = ENV.fetch("OPENAI_BASE_URL", "https://api.openai.com/v1").sub(%r{/\z}, "")
       uri = URI("#{base}/chat/completions")
       raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be an HTTP(S) URL with a host.") unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+      unless uri.scheme == "https" || loopback_host?(uri.host)
+        raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must use HTTPS unless it points to a loopback host.")
+      end
       keys = CHECKLIST.map { |item| item[:key] }
       request = Net::HTTP::Post.new(uri)
       request["Authorization"] = "Bearer #{ENV.fetch('OPENAI_API_KEY')}"
@@ -376,9 +383,26 @@ module OneAsk
     def extract_facts_locally(source)
       sentences = source.split(/(?<=[.!?])\s+|\n+/).map(&:strip).reject(&:empty?)
       LOCAL_EXTRACTION_PATTERNS.each_with_object([]) do |(key, pattern), facts|
-        sentence = sentences.find { |part| pattern.match?(part) }
-        facts << { "key" => key, "value" => sentence, "quote" => sentence, "status" => "confirmed" } if sentence
+        sentence = sentences.find do |part|
+          pattern.match?(part) && !QUESTION_LANGUAGE.match?(part)
+        end
+        next unless sentence
+
+        status = uncertain_language?(sentence) || NEGATIVE_LANGUAGE.match?(sentence) ? "assumption" : "confirmed"
+        facts << { "key" => key, "value" => sentence, "quote" => sentence, "status" => status }
       end
+    end
+
+    def uncertain_language?(text)
+      UNCERTAIN_LANGUAGE.match?(text.to_s)
+    end
+
+    def loopback_host?(host)
+      return true if host.casecmp("localhost").zero?
+
+      IPAddr.new(host.sub(/\A\[/, "").sub(/\]\z/, "")).loopback?
+    rescue IPAddr::InvalidAddressError
+      false
     end
 
     def list_briefs
@@ -488,7 +512,7 @@ module OneAsk
       key = payload["key"].to_s
       raise ApiError.new(422, "validation_error", "answer is required.") if answer.empty?
       raise ApiError.new(422, "validation_error", "answer must be #{MAX_ANSWER_CHARS} characters or fewer.") if answer.length > MAX_ANSWER_CHARS
-      not_sure = answer.match?(/\A(?:not sure|unsure|i don't know|i do not know)\.?\z/i)
+      not_sure = uncertain_language?(answer)
       id = nil
       with_db do |db|
         db.transaction(:immediate)
@@ -518,11 +542,13 @@ module OneAsk
       approved = payload["approved"]
       raise ApiError.new(422, "validation_error", "approved must be true or false.") unless approved == true || approved == false
       with_db do |db|
+        db.transaction(:immediate)
         row = db.execute("SELECT status FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
         raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
         raise ApiError.new(409, "not_an_assumption", "Only assumptions can be approved through the client link.") unless row["status"] == "assumption"
         db.execute("UPDATE brief_items SET approved = ? WHERE brief_id = ? AND key = ?", [approved ? 1 : 0, id, key])
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        db.commit
       end
       response(200, { approved: approved, client_view: client_view(token) })
     end
@@ -533,6 +559,7 @@ module OneAsk
       allowed = %w[status value evidence_quote reviewed]
       raise ApiError.new(422, "validation_error", "Only status, value, evidence_quote, and reviewed may be updated.") unless (payload.keys - allowed).empty?
       with_db do |db|
+        db.transaction(:immediate)
         brief = db.execute("SELECT source_text FROM briefs WHERE id = ?", [id]).first
         raise ApiError.new(404, "brief_not_found", "Brief was not found.") unless brief
         row = db.execute("SELECT * FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
@@ -551,7 +578,7 @@ module OneAsk
             raise ApiError.new(422, "evidence_required", "Confirmed items require a non-empty quote copied from client-provided text or an answer.")
           end
           uncertain_answer = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? AND not_sure = 1 LIMIT 1", [id, key, quote_text])
-          if quote_text.match?(/\b(?:not sure|unsure|maybe|probably|i think|might)\b/i) || uncertain_answer
+          if uncertain_language?(quote_text) || uncertain_answer
             raise ApiError.new(422, "uncertain_evidence", "Uncertain client statements must remain assumptions.")
           end
           raise ApiError.new(422, "validation_error", "Confirmed items require a value.") if value.empty?
@@ -577,6 +604,7 @@ module OneAsk
           SQL
         end
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        db.commit
       end
       response(200, { item: fetch_brief(id)[:items].find { |item| item[:key] == key } })
     end
@@ -659,11 +687,13 @@ module OneAsk
       done = payload["done"]
       raise ApiError.new(422, "validation_error", "done must be true or false.") unless done == true || done == false
       with_db do |db|
+        db.transaction(:immediate)
         brief_exists!(db, id)
         exists = db.execute("SELECT 1 FROM deliverables WHERE brief_id = ? AND key = ?", [id, key]).first
         raise ApiError.new(404, "deliverable_not_found", "Deliverable was not found.") unless exists
         db.execute("UPDATE deliverables SET done = ? WHERE brief_id = ? AND key = ?", [done ? 1 : 0, id, key])
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        db.commit
       end
       response(200, { key: key, done: done })
     end
