@@ -2310,13 +2310,13 @@ const MPT_CSS = `
 .mpt-cycle em{font-style:normal;font-size:11.5px;color:var(--mpt-a2);margin-left:4px}
 .mpt-cycle-pill{position:absolute;top:4px;left:4px;width:calc(50% - 4px);height:34px;border-radius:9px;background:rgba(255,255,255,.12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);transition:transform .5s cubic-bezier(.16,1,.3,1)}
 .mpt-cycle[data-yearly="true"] .mpt-cycle-pill{transform:translateX(100%)}
-.mpt-plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:stretch}
+.mpt-plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:1fr;gap:16px;align-items:stretch}
 .mpt-plan{padding:28px 26px;display:flex;flex-direction:column;gap:14px}
 .mpt-plan[data-featured]{background:radial-gradient(360px circle at var(--mx) var(--my),rgba(255,255,255,.12),transparent 60%),linear-gradient(180deg,rgba(255,255,255,.11),rgba(255,255,255,.045));box-shadow:inset 0 0 0 1px rgba(255,255,255,.18),inset 0 1px 0 rgba(255,255,255,.2),0 0 0 1px var(--mpt-glow),0 30px 80px rgba(0,0,0,.35),0 0 60px -20px var(--mpt-glow)}
 .mpt-plan-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .mpt-plan h3{font-size:19px;font-weight:600;letter-spacing:-.015em}
 .mpt-badge{font-size:11px;font-weight:650;letter-spacing:.04em;padding:4px 9px;border-radius:999px;color:var(--mpt-ink);background:linear-gradient(160deg,var(--mpt-a1),var(--mpt-a2))}
-.mpt-plan-blurb{font-size:14px;color:#c6c7cf;min-height:2.6em}
+.mpt-plan-blurb{font-size:14px;color:#c6c7cf;min-height:2.6em;flex:1}
 .mpt-price{display:flex;align-items:flex-end;gap:10px;margin:6px 0 4px}
 .mpt-price-num{font-size:clamp(40px,4.4vw,52px);font-weight:650;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
 .mpt-price-per{display:flex;flex-direction:column;font-size:13px;color:#b8b8bf;line-height:1.3;padding-bottom:4px}
@@ -2338,7 +2338,7 @@ const MPT_CSS = `
 
 @media (max-width:980px){
 .mpt-features-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-.mpt-plans{grid-template-columns:minmax(0,1fr);max-width:520px;margin:0 auto}
+.mpt-plans{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:760px){
 .mpt-links,.mpt-bar>.mpt-cta{display:none}
@@ -2360,6 +2360,7 @@ const MPT_CSS = `
 .mpt-model-wrap{margin-right:auto}
 .mpt-menu{left:0;right:auto;transform-origin:10% 100%}
 .mpt-features-grid{grid-template-columns:minmax(0,1fr)}
+.mpt-plans{grid-template-columns:minmax(0,1fr);max-width:520px;margin:0 auto}
 .mpt-feature{min-height:0}
 .mpt-done{grid-template-columns:1fr}
 .mpt-device{justify-self:center}

@@ -101,18 +101,36 @@ export default function Demo() {
           badge: "Freelance",
           blurb: "Hey, I need a portfolio website for my photography. Something clean and modern. I want people to be able to see my work and contact me. Can you do it in two weeks?",
           cta: "Try this prompt",
+          featured: true,
         },
         {
           name: "Online store",
           badge: "Small business",
           blurb: "We run a small bakery and want to start taking orders online. Customers should pick items, choose a pickup time and pay. We're not sure about the budget yet.",
           cta: "Try this prompt",
-          featured: true,
         },
         {
           name: "App redesign",
           badge: "Product team",
           blurb: "Our app feels outdated and users keep dropping off during signup. We want a redesign, but we can't break anything for existing users. What would you need from us?",
+          cta: "Try this prompt",
+        },
+        {
+          name: "Event website",
+          badge: "Events",
+          blurb: "We're hosting a college tech fest next month and need a website with the schedule, speakers and registration. It should look exciting. Can you help?",
+          cta: "Try this prompt",
+        },
+        {
+          name: "Marketing campaign",
+          badge: "Marketing",
+          blurb: "We're launching a new skincare product and want people talking about it on social media. We have a small budget and no idea where to start.",
+          cta: "Try this prompt",
+        },
+        {
+          name: "Internal dashboard",
+          badge: "Operations",
+          blurb: "Our team tracks orders in spreadsheets and it's getting messy. We need one place to see what's pending, delayed or done. What can you build?",
           cta: "Try this prompt",
         },
       ]}
