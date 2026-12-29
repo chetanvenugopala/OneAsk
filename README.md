@@ -1,31 +1,62 @@
 
 # OneAsk
 
-OneAsk is a client-brief product concept for freelance website developers. This repository currently contains a Vite/React landing-page and interaction demo; the backend workflows described by the product concept are not implemented here.
+OneAsk is a client-brief tool concept for freelance website developers. The repository contains a Vite/React landing-page demo and a Ruby/SQLite API for briefs, client links, answers, approvals, follow-up drafts, deliverables, and PDF export. The current landing-page composer remains a demo and is not wired to these API workflows.
 
 ## Get started
 
-Requirements: Node.js and npm.
+Requirements: Node.js/npm and Ruby with Bundler.
 
 ```sh
 npm ci
+bundle install
 npm run dev
 ```
 
-The development server prints the local URL when it starts. No environment variables are currently required.
+In a second terminal, start the API with a generated local developer token:
+
+```sh
+export ONEASK_ADMIN_TOKEN="$(ruby -rsecurerandom -e 'puts SecureRandom.hex(32)')"
+export ONEASK_PUBLIC_APP_URL="http://localhost:5173"
+npm run backend
+```
+
+The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API listens on loopback by default and stores data in `backend/data/oneask.sqlite3`.
+
+### Backend configuration
+
+| Variable | Required | Purpose |
+|---|---:|---|
+| `ONEASK_ADMIN_TOKEN` | Yes | Shared Bearer token for developer/owner API routes; must be at least 32 bytes. |
+| `ONEASK_DB_PATH` | No | SQLite file path; defaults to `backend/data/oneask.sqlite3`. |
+| `ONEASK_PUBLIC_APP_URL` | No | Public frontend base URL used when constructing a client link. |
+| `ONEASK_ALLOWED_ORIGIN` | No | Browser origin allowed by CORS; defaults to `http://localhost:5173`. |
+| `HOST` / `PORT` | No | API bind address and port; defaults to `127.0.0.1:8000`. |
+| `OPENAI_API_KEY` | No | Enables OpenAI-compatible structured extraction. If unset, new briefs conservatively start with every checklist item marked Missing. |
+| `OPENAI_BASE_URL` | No | OpenAI-compatible API base URL; defaults to `https://api.openai.com/v1`. |
+| `OPENAI_MODEL` | No | Extraction model; defaults to `gpt-4o-mini`. |
+
+When extraction is enabled, the original client message is sent to the configured LLM provider. The backend accepts only returned quotes found verbatim in that message; unsupported or invalid quotes leave that checklist item Missing. Provider errors fail brief creation explicitly rather than silently falling back.
 
 ## Available checks
 
 ```sh
 npm run typecheck
 npm run build
+npm run test:backend
 ```
 
 ## Current implementation
 
 - The app is mounted from `src/main.tsx`; the OneAsk demo content is in `src/App.tsx`.
 - The reusable landing-page and prompt interaction are in `src/components/ui/mosaic-prompt-template.tsx`.
-- Prompt submission currently drives a simulated client-side build animation. It does not call an API or persist data.
-- This checkout does not include backend routes, a database, authentication, client share links, brief extraction, or PDF export.
+- Backend routes and payloads are documented in the [backend/frontend handoff](docs/backend-frontend-handoff.md).
+- Developer API routes use the shared `ONEASK_ADMIN_TOKEN`; client links are random bearer tokens stored in SQLite as hashes and can be revoked.
+- Client answers move the highest-priority Missing item forward one at a time. Exact “Not sure” answers become unapproved Assumptions.
+- Developer review is tracked per item; final brief approval is blocked until every gap, client assumption approval, and item review is complete.
+- Follow-up drafts are generated on demand; the service does not send email or detect no-reply timeouts.
+- PDF export is available only after final approval and creates a text-based PDF. It is not a fillable form PDF.
 
-See the [backend and frontend integration handoff](docs/backend-frontend-handoff.md) for the verified implementation inventory, product requirements that remain unimplemented, and integration notes for the frontend developer.
+The API is a local/self-hosted implementation, not a deployed hosted backend. It has no user accounts or per-user authorization; before exposing it publicly, add account-scoped authorization, TLS, rate limits, operational backups, and a production database strategy.
+
+See the [backend and frontend integration handoff](docs/backend-frontend-handoff.md) for endpoint details, request/response examples, error behavior, data model, and remaining integration work.

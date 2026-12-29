@@ -1,0 +1,311 @@
+require "json"
+require "minitest/autorun"
+require "sqlite3"
+require "tmpdir"
+require "webrick"
+require_relative "../backend/oneask"
+
+class OneAskBackendTest < Minitest::Test
+  ADMIN = "test-admin-token-that-is-long-enough-for-a-real-secret"
+  SOURCE = "We need a booking website for our bakery."
+
+  def setup
+    @directory = Dir.mktmpdir("oneask-test")
+    @db_path = File.join(@directory, "test.sqlite3")
+    @app = OneAsk::App.new(
+      db_path: @db_path,
+      admin_token: ADMIN,
+      public_app_url: "http://localhost:5173",
+      extractor: ->(_source) {
+        [{ "key" => "purpose", "value" => "Booking website", "quote" => SOURCE, "status" => "confirmed" }]
+      }
+    )
+  end
+
+  def teardown
+    FileUtils.remove_entry(@directory) if @directory && File.exist?(@directory)
+  end
+
+  def request(method, path, data: nil, authenticated: true)
+    headers = authenticated ? { "Authorization" => "Bearer #{ADMIN}" } : {}
+    body = data.nil? ? nil : JSON.generate(data)
+    @app.call(method, path, headers, body)
+  end
+
+  def json_response(result)
+    [result[0], JSON.parse(result[2])]
+  end
+
+  def create_brief
+    status, payload = json_response(request("POST", "/api/briefs", data: { source_text: SOURCE }))
+    assert_equal 201, status
+    payload.fetch("brief")
+  end
+
+  def create_share_token(brief_id)
+    status, payload = json_response(request("POST", "/api/briefs/#{brief_id}/share-link"))
+    assert_equal 201, status
+    payload.fetch("token")
+  end
+
+  def test_health_is_public_and_developer_routes_require_a_token
+    assert_equal 200, request("GET", "/api/health")[0]
+    status, payload = json_response(request("GET", "/api/briefs", authenticated: false))
+    assert_equal 401, status
+    assert_equal "unauthorized", payload.dig("error", "code")
+  end
+
+  def test_brief_creation_rejects_empty_source
+    status, payload = json_response(request("POST", "/api/briefs", data: { source_text: "  " }))
+    assert_equal 422, status
+    assert_equal "validation_error", payload.dig("error", "code")
+  end
+
+  def test_database_file_is_owner_only
+    assert_equal 0o600, File.stat(@db_path).mode & 0o777
+  end
+
+  def test_brief_marks_only_verbatim_evidence_confirmed
+    brief = create_brief
+    purpose = brief.fetch("items").find { |item| item["key"] == "purpose" }
+    audience = brief.fetch("items").find { |item| item["key"] == "audience" }
+    assert_equal "confirmed", purpose["status"]
+    assert_equal SOURCE, purpose["evidence_quote"]
+    assert_equal "missing", audience["status"]
+    assert_equal "audience", brief.dig("next_question", "key")
+
+    status, payload = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
+      status: "confirmed", value: "Local families", evidence_quote: "fabricated quote"
+    }))
+    assert_equal 422, status
+    assert_equal "evidence_required", payload.dig("error", "code")
+  end
+
+  def test_invalid_extraction_quote_leaves_item_missing
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "untrusted.sqlite3"),
+      admin_token: ADMIN,
+      extractor: ->(_source) {
+        [{ "key" => "purpose", "value" => "Online ordering", "quote" => "invented client quote", "status" => "confirmed" }]
+      }
+    )
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: SOURCE)
+    ))
+    assert_equal 201, status
+    purpose = payload.dig("brief", "items").find { |item| item["key"] == "purpose" }
+    assert_equal "missing", purpose["status"]
+    assert_nil purpose["evidence_quote"]
+  end
+
+  def test_configured_llm_extraction_uses_provider_and_keeps_exact_quote
+    server = WEBrick::HTTPServer.new(
+      BindAddress: "127.0.0.1",
+      Port: 0,
+      AccessLog: [],
+      Logger: WEBrick::Log.new(File::NULL, WEBrick::Log::FATAL)
+    )
+    received = Queue.new
+    content = JSON.generate(facts: [
+      { key: "purpose", value: "Booking website", quote: "booking website", status: "confirmed" }
+    ])
+    server.mount_proc("/v1/chat/completions") do |request, response|
+      received << [request["Authorization"], JSON.parse(request.body)]
+      response["Content-Type"] = "application/json"
+      response.body = JSON.generate(choices: [{ message: { content: content } }])
+    end
+    thread = Thread.new { server.start }
+    sleep 0.05
+    port = server.listeners.first.addr[1]
+    previous = {
+      "OPENAI_API_KEY" => ENV["OPENAI_API_KEY"],
+      "OPENAI_BASE_URL" => ENV["OPENAI_BASE_URL"],
+      "OPENAI_MODEL" => ENV["OPENAI_MODEL"]
+    }
+    ENV["OPENAI_API_KEY"] = "test-provider-key"
+    ENV["OPENAI_BASE_URL"] = "http://127.0.0.1:#{port}/v1"
+    ENV["OPENAI_MODEL"] = "test-model"
+    app = OneAsk::App.new(db_path: File.join(@directory, "llm.sqlite3"), admin_token: ADMIN)
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: SOURCE)
+    ))
+    assert_equal 201, status
+    purpose = payload.dig("brief", "items").find { |item| item["key"] == "purpose" }
+    assert_equal "confirmed", purpose["status"]
+    assert_equal "booking website", purpose["evidence_quote"]
+    authorization, request_body = received.pop
+    assert_equal "Bearer test-provider-key", authorization
+    assert_equal "test-model", request_body["model"]
+    assert_includes request_body.dig("messages", 1, "content"), SOURCE
+  ensure
+    previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+    server&.shutdown
+    thread&.join
+  end
+
+  def test_share_token_is_hashed_and_answers_advance_one_question_at_a_time
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    db = SQLite3::Database.new(@db_path)
+    stored_hash = db.get_first_value("SELECT token_hash FROM share_links WHERE brief_id = ?", [brief["id"]])
+    db.close
+    refute_equal token, stored_hash
+
+    status, view = json_response(request("GET", "/api/client-links/#{token}"))
+    assert_equal 200, status
+    assert_equal "audience", view.dig("question", "key")
+
+    status, answer = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience", answer: "Not sure"
+    }))
+    assert_equal 200, status
+    assert_equal ["audience"], answer.dig("client_view", "pending_approvals").map { |item| item["key"] }
+    assert_equal "pages", answer.dig("client_view", "question", "key")
+
+    status, rejected = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
+      status: "assumption", value: "Not sure", approved: true
+    }))
+    assert_equal 422, status
+    assert_equal "validation_error", rejected.dig("error", "code")
+
+    status, rejected = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
+      status: "confirmed", value: "Not sure", evidence_quote: "Not sure"
+    }))
+    assert_equal 422, status
+    assert_equal "uncertain_evidence", rejected.dig("error", "code")
+
+    status, approval = json_response(request("POST", "/api/client-links/#{token}/approvals", data: {
+      key: "audience", approved: true
+    }))
+    assert_equal 200, status
+    assert_empty approval.dig("client_view", "pending_approvals")
+
+    status, reviewed = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
+      reviewed: true
+    }))
+    assert_equal 200, status
+    assert_equal true, reviewed.dig("item", "approved")
+    assert_nil reviewed.dig("item", "evidence_quote")
+  end
+
+  def test_answer_cannot_skip_the_current_highest_priority_gap
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "pages", answer: "Home and contact"
+    }))
+    assert_equal 409, status
+    assert_equal "not_current_question", payload.dig("error", "code")
+  end
+
+  def test_concurrent_client_answers_do_not_skip_a_question
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    ready = Queue.new
+    release = Queue.new
+    threads = 2.times.map do
+      Thread.new do
+        ready << true
+        release.pop
+        request("POST", "/api/client-links/#{token}/answers", data: {
+          key: "audience", answer: "Local families"
+        })[0]
+      end
+    end
+    2.times { ready.pop }
+    2.times { release << true }
+    assert_equal [200, 409], threads.map(&:value).sort
+  end
+
+  def test_client_answer_can_be_used_as_evidence_in_developer_review
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    status, = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience", answer: "Local families"
+    }))
+    assert_equal 200, status
+
+    status, payload = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
+      status: "confirmed", value: "Local families", evidence_quote: "Local families"
+    }))
+    assert_equal 200, status
+    assert_equal "Local families", payload.dig("item", "evidence_quote")
+  end
+
+  def test_client_answer_cannot_be_reused_as_evidence_for_another_item
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    status, = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience", answer: "Local families"
+    }))
+    assert_equal 200, status
+
+    status, payload = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/pages", data: {
+      status: "confirmed", value: "Local families", evidence_quote: "Local families"
+    }))
+    assert_equal 422, status
+    assert_equal "evidence_required", payload.dig("error", "code")
+  end
+
+  def test_follow_up_and_pdf_export_are_available
+    brief = create_brief
+    status, follow_up = json_response(request("POST", "/api/briefs/#{brief['id']}/follow-up"))
+    assert_equal 201, status
+    assert_includes follow_up.fetch("draft"), "audience"
+
+    pdf_status, headers, pdf = request("GET", "/api/briefs/#{brief['id']}/export.pdf")
+    assert_equal 409, pdf_status
+    assert_equal "application/json; charset=utf-8", headers["Content-Type"]
+    assert_equal "brief_not_approved", JSON.parse(pdf).dig("error", "code")
+  end
+
+  def test_final_approval_requires_all_items_reviewed_before_pdf_export
+    facts = OneAsk::CHECKLIST.map do |item|
+      { "key" => item[:key], "value" => item[:label], "quote" => SOURCE, "status" => "confirmed" }
+    end
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "approval.sqlite3"),
+      admin_token: ADMIN,
+      extractor: ->(_source) { facts }
+    )
+    call = ->(method, path, body=nil) {
+      app.call(method, path, { "Authorization" => "Bearer #{ADMIN}" }, body && JSON.generate(body))
+    }
+    status, payload = json_response(call.call("POST", "/api/briefs", { source_text: SOURCE }))
+    assert_equal 201, status
+    brief = payload.fetch("brief")
+    assert_equal "ready_for_review", brief["status"]
+
+    approval_status, approval_error = json_response(call.call("POST", "/api/briefs/#{brief['id']}/approve"))
+    assert_equal 409, approval_status
+    assert_equal "items_unreviewed", approval_error.dig("error", "code")
+
+    OneAsk::CHECKLIST.each do |item|
+      status, = json_response(call.call(
+        "PATCH", "/api/briefs/#{brief['id']}/items/#{item[:key]}", { reviewed: true }
+      ))
+      assert_equal 200, status
+    end
+    status, ready = json_response(call.call("POST", "/api/briefs/#{brief['id']}/approve"))
+    assert_equal 200, status
+    assert_equal "approved", ready.dig("brief", "status")
+    pdf_status, pdf_headers, pdf = call.call("GET", "/api/briefs/#{brief['id']}/export.pdf")
+    assert_equal 200, pdf_status
+    assert_equal "application/pdf", pdf_headers["Content-Type"]
+    assert pdf.start_with?("%PDF-1.4")
+    assert_includes pdf, "%%EOF"
+    xref_offset = pdf.match(/startxref\n(\d+)/)[1].to_i
+    assert_equal pdf.index("xref\n"), xref_offset
+  end
+
+  def test_invalid_or_revoked_client_links_are_not_usable
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    assert_equal 200, request("DELETE", "/api/briefs/#{brief['id']}/share-link")[0]
+    status, payload = json_response(request("GET", "/api/client-links/#{token}"))
+    assert_equal 404, status
+    assert_equal "client_link_not_found", payload.dig("error", "code")
+  end
+end

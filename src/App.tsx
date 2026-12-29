@@ -21,10 +21,10 @@ export default function Demo() {
       models={["Fast extract", "Thorough brief"]}
       features={[
         { icon: "spark", title: "Paste the real ask", body: "Start with the client’s words, however vague. OneAsk turns the raw request into a working brief." },
-        { icon: "eye", title: "Facts stay separate", body: "Confirmed, Unclear and Missing keep assumptions out of the brief. ‘Not sure’ stays Unclear." },
+        { icon: "eye", title: "Facts stay separate", body: "Confirmed, Assumption and Missing keep facts and guesses separate. ‘Not sure’ becomes an assumption for client approval." },
         { icon: "bars", title: "See what is blocked", body: "Get a deliverables checklist and questions ranked by the work they unblock: design, build, then later." },
         { icon: "chat", title: "Ask one at a time", body: "Send a private client link that keeps the conversation focused instead of dropping a long questionnaire." },
-        { icon: "code", title: "Quote the client", body: "Confirmed and Unclear items retain the client’s wording, so everyone can see what was actually said." },
+        { icon: "code", title: "Quote the client", body: "Confirmed items retain an exact client quote; assumptions stay clearly marked for review." },
         { icon: "rocket", title: "Review and approve", body: "Draft follow-ups, review the answers, and get a brief the developer and client can approve together." },
       ]}
       featuresTitle="Clarity before build"

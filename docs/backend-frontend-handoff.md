@@ -1,57 +1,165 @@
 # Backend and frontend integration handoff
 
-## Status of this checkout
+## What is implemented
 
-This repository currently contains a Vite/React landing-page and interaction demo. It does not contain a backend implementation or a defined frontend-to-backend API contract. Treat the product behavior below as requirements from the product brief, not as shipped functionality.
+This checkout has a Ruby HTTP API backed by SQLite, alongside the Vite/React marketing demo. API implementation is in `backend/oneask.rb` and the WEBrick process entry point is `backend/server.rb`. The frontend still renders the demo in `src/App.tsx`; its optional `onSubmit` callback is not connected to the API. Vite proxies `/api` to the local backend during development.
 
-The current application is mounted by `src/main.tsx`. `src/App.tsx` renders `MosaicPromptTemplate` with OneAsk marketing copy. The template's composer trims the prompt, shows a local nudge for an empty prompt, optionally calls its `onSubmit` prop, and then animates a local demo build log and preview. `App.tsx` does not provide `onSubmit`, so submitting the current demo does not call a server. The displayed build steps and preview are simulated.
+The backend provides persistent briefs, fixed checklist questions ordered by blocker rank, quote validation, hashed/revocable client-link tokens, sequential client answers, assumption approvals, per-item developer review and final brief approval, a deliverables checklist, on-demand follow-up drafts, and text-based PDF export after approval.
 
-## Local setup
+## Run locally
 
-The checked-in app uses React, TypeScript, Vite, Tailwind's Vite plugin, and GSAP. It is not a Next.js application. There are no backend or database SDK dependencies in `package.json`.
+Install the JavaScript and Ruby dependencies:
 
 ```sh
 npm ci
+bundle install
+```
+
+Start the Vite frontend in one terminal:
+
+```sh
 npm run dev
 ```
 
-The current frontend does not require environment variables. `npm run typecheck` and `npm run build` are the available static validation commands.
+Start the backend in another:
 
-## Backend contract inventory
+```sh
+export ONEASK_ADMIN_TOKEN="$(ruby -rsecurerandom -e 'puts SecureRandom.hex(32)')"
+export ONEASK_PUBLIC_APP_URL="http://localhost:5173"
+npm run backend
+```
 
-| Area | Implemented in this checkout |
-|---|---|
-| Routes or server actions | None found; there is no server framework or API route directory. |
-| Data model or persistence | None; no brief, answer, user, or client-link records are stored. |
-| Brief extraction / LLM | None; no LLM client or extraction service is configured. |
-| Validation and ranking | No server-side quote checks, fixed checklist, or blocker ranking. |
-| Authentication / authorization | No user or client authentication flow or access policy. |
-| Share links | No link creation, token validation, or client questionnaire route. |
-| Follow-ups, approvals, export | No follow-up generation, approval persistence, or PDF export implementation. |
-| Request/response and error format | Not defined. There are no backend payloads or error responses to integrate with. |
+The API defaults to `http://127.0.0.1:8000`; SQLite data is stored at `backend/data/oneask.sqlite3`. The server binds to loopback unless `HOST` is explicitly changed. For the backend test suite, run `npm run test:backend`.
 
-Do not treat the component's `MosaicSubmit` type as a backend DTO. It currently has the UI shape `{ prompt: string, platform: string, model: string, files: string[] }`; that callback is optional, is not wired by `App.tsx`, and does not establish a server request, upload format, response, or error contract.
+### Environment variables
 
-## Product behavior in the brief (not implemented)
+| Name | Default | Description |
+|---|---|---|
+| `ONEASK_ADMIN_TOKEN` | Required | Shared Bearer token for developer routes; must be at least 32 bytes. Server startup fails if absent or too short. |
+| `ONEASK_DB_PATH` | `backend/data/oneask.sqlite3` | SQLite database file. |
+| `ONEASK_PUBLIC_APP_URL` | Empty | Frontend URL used to construct `client_url` when a link is created. |
+| `ONEASK_ALLOWED_ORIGIN` | `http://localhost:5173` | Allowed CORS origin. `http://127.0.0.1:5173` is also allowed for local development. |
+| `HOST` | `127.0.0.1` | Backend bind interface. |
+| `PORT` | `8000` | Backend HTTP port. |
+| `OPENAI_API_KEY` | Unset | Enables OpenAI-compatible extraction. The source message is sent to this provider when configured. |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
+| `OPENAI_MODEL` | `gpt-4o-mini` | Model used for structured extraction. |
 
-The backend and connected UI still need to support the following product requirements:
+Without `OPENAI_API_KEY`, brief creation is still available, but all fixed checklist items start as `missing`; the backend does not guess facts. With a provider configured, the backend asks for structured facts and independently rejects any `confirmed` item whose quote is not an exact substring of the original source. Provider failure returns an error and does not create a partial brief.
 
-- Turn a pasted client message into a structured website brief.
-- Use `Confirmed`, `Missing`, and `Assumption` as the planned item states. A `Confirmed` item must have a matching quote from the client's message; without evidence it must not be marked confirmed.
-- Derive missing questions from a fixed website checklist, and rank them by how much work each answer blocks.
-- Let a client answer one question at a time through a link without creating an account. Answers can include choices and “Not sure”; “Not sure” becomes an assumption for client approval.
-- If the client does not reply, prepare a follow-up draft about that blocker.
-- Let the developer review each brief item and provide assumption approval, a deliverables checklist, and editable PDF export.
+## Authentication and link behavior
 
-Payments, chat, voice notes, and non-website projects are outside the supplied brief.
+- Every `/api/briefs...` route requires `Authorization: Bearer <ONEASK_ADMIN_TOKEN>`. `GET /api/health` is public.
+- There are no user accounts, roles, or per-brief ownership records. The configured admin token is shared by all developer clients and is suitable only for a trusted local/self-hosted setup.
+- A client link is an unguessable random token; only its SHA-256 hash is stored. The raw token is returned once by link creation. A link remains active until revoked; expiry and rate limiting are not implemented.
+- Client-link routes expose the current highest-ranked missing question and pending assumption approvals, not the original source text or the full developer brief. Clients do not need an account.
+- CORS allows the configured origin and local Vite origin only. The server binds to loopback by default. This is not a production deployment/security guarantee.
 
-## Frontend integration notes
+## Data model
 
-1. The current landing-page entry is `src/App.tsx`; the composer and its demo state are in `src/components/ui/mosaic-prompt-template.tsx`.
-2. The optional `onSubmit` callback is the existing UI seam for a future integration, but its present payload is demo-oriented. Agree on and document the backend request, response, validation, and error shapes before wiring it to a service.
-3. The current marketing copy uses “Unclear” (including “Not sure” staying “Unclear”), while the supplied product brief calls for an `Assumption` that needs client approval. Align the UI vocabulary and state transitions with the product behavior before implementing the flow.
-4. No share-link, client questionnaire, authentication, or API flow can currently be exercised end-to-end from this app.
+SQLite stores:
 
-## Handoff readiness
+- `briefs`: ID, original source message, creation time, last update time, final approval time.
+- `brief_items`: one row per fixed website checklist key; state is `confirmed`, `missing`, or `assumption`; includes value, evidence quote, choices, rank, client approval flag, and developer review flag.
+- `share_links`: one active token hash per brief, with revocation state.
+- `answers`: append-only client answer history with a flag for “Not sure”.
+- `deliverables`: fixed checklist entries with completion state.
+- `follow_ups`: generated draft history; drafts are not sent automatically.
 
-Backend integration is not ready to begin against a real service until its routes, data model, payloads, validation/error behavior, and client-link access rules are implemented and documented. Until then, frontend work can use local mock state, but it should not assume any endpoint, database schema, auth guarantee, or deployed service from this repository.
+The fixed checklist and its priority order live in `OneAsk::CHECKLIST` in `backend/oneask.rb`. Higher rank is asked first. “Not sure” (and explicit equivalents) becomes an unapproved assumption; other non-empty answers become confirmed with the exact answer as evidence. Answers must be submitted for the currently active question, so clients cannot skip ahead.
+
+Brief status is `collecting` while any checklist item is Missing, `needs_approval` while an assumption awaits the client, `ready_for_review` while any developer item review remains, `ready_for_approval` after all items are reviewed, and `approved` after final developer approval. Any later answer, item edit, approval change, or deliverables edit clears the final approval timestamp.
+
+## API contract
+
+All JSON request bodies must be objects and are limited to 1 MB. `source_text` is required and limited to 20,000 characters; client answers are required and limited to 2,000 characters. Errors use:
+
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "source_text is required."
+  }
+}
+```
+
+| Method and path | Access | Behavior |
+|---|---|---|
+| `GET /api/health` | Public | `{ "status": "ok" }`. |
+| `POST /api/briefs` | Admin | Create a brief from `{ "source_text": "..." }`; returns `201` and the brief including fixed checklist items and `next_question`. |
+| `GET /api/briefs` | Admin | List briefs with status, missing/approval counts, and whether a link is active. |
+| `GET /api/briefs/:id` | Admin | Read source, all items, evidence, approval state, and next question. |
+| `PATCH /api/briefs/:id/items/:key` | Admin | Review/edit an item. Allowed fields: `status`, `value`, `evidence_quote`, `reviewed`. A `confirmed` state requires a non-empty quote matching the original message or a saved answer for that same checklist key exactly; uncertain answers cannot be marked confirmed. Changing an assumption resets its client approval. Only the client link can approve assumptions. Any item patch defaults `reviewed` to true. |
+| `POST /api/briefs/:id/share-link` | Admin | Create/rotate link token; returns `token`, `api_url`, and configured `client_url` (or `null`). |
+| `DELETE /api/briefs/:id/share-link` | Admin | Revoke the active client link. |
+| `GET /api/client-links/:token` | Link token | Return the next question, completion state, and pending assumption approvals. |
+| `POST /api/client-links/:token/answers` | Link token | Submit `{ "key": "audience", "answer": "..." }` for only the current question. |
+| `POST /api/client-links/:token/approvals` | Link token | Approve/reject an assumption with `{ "key": "...", "approved": true }`. |
+| `POST /api/briefs/:id/follow-up` | Admin | Create and persist a draft for the highest-ranked missing blocker; returns the text. |
+| `POST /api/briefs/:id/approve` | Admin | Finalize a brief only when no checklist item is Missing, all client assumptions are approved, and every item has been reviewed. |
+| `GET /api/briefs/:id/deliverables` | Admin | Read the fixed deliverables checklist. |
+| `PATCH /api/briefs/:id/deliverables/:key` | Admin | Update `{ "done": true }` for one item. |
+| `GET /api/briefs/:id/export.pdf` | Admin | Download a text-based PDF containing the source, items, evidence, approval state, and deliverables; returns `409 brief_not_approved` until final approval. |
+
+Example create request:
+
+```sh
+curl -X POST http://localhost:8000/api/briefs \
+  -H "Authorization: Bearer $ONEASK_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"source_text":"We need a booking website for our bakery."}'
+```
+
+Example brief response (shortened):
+
+```json
+{
+  "brief": {
+    "id": "generated-uuid",
+    "status": "collecting",
+    "items": [
+      {
+        "key": "purpose",
+        "label": "Website goal",
+        "status": "missing",
+        "value": null,
+        "evidence_quote": null,
+        "approved": false,
+        "reviewed": false
+      }
+    ],
+    "next_question": {
+      "key": "purpose",
+      "question": "What should the website help your business or organization accomplish?",
+      "choices": ["Share information", "Get inquiries", "Sell products", "Take bookings", "Not sure"]
+    }
+  }
+}
+```
+
+`GET /api/client-links/:token` returns a client-safe shape:
+
+```json
+{
+  "brief_id": "generated-uuid",
+  "status": "collecting",
+  "complete": false,
+  "question": {
+    "key": "purpose",
+    "label": "Website goal",
+    "prompt": "What should the website help your business or organization accomplish?",
+    "choices": ["Share information", "Get inquiries", "Sell products", "Take bookings", "Not sure"]
+  },
+  "pending_approvals": []
+}
+```
+
+Client-link answers can be plain text or one of the returned suggested choices. Only the exact “Not sure” variants are automatically mapped to assumptions; other free text is recorded as a client-confirmed answer with that exact answer as its evidence. Final developer approval returns `{ "brief": { ... } }` with `status: "approved"`; the PDF route returns binary PDF data rather than JSON.
+
+## Product scope and remaining work
+
+Implemented API workflows support website briefs, fixed checklist questions, one-at-a-time client answers, assumption approvals, developer item review, final developer approval, deliverable completion, follow-up draft generation, and PDF export. The supplied brief’s out-of-scope items remain out of scope: payments, chat, voice notes, and non-website projects.
+
+The backend does not send follow-up messages, detect a no-reply timeout, or schedule reminders. The PDF is a text-based document, not a fillable AcroForm. The browser marketing demo is not yet a full developer dashboard/client questionnaire and does not call these endpoints; a frontend implementation must use the contracts above and pass the admin Bearer token only in a trusted developer surface, never in the public client page.
+
+Before public production deployment, replace the shared-token model with account-scoped authentication and authorization, add rate limiting and operational monitoring/backups, configure HTTPS and production CORS, and choose a durable managed database. The current SQLite/local HTTP service is a self-hosted starting backend and has not been deployed.

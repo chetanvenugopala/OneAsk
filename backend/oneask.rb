@@ -1,0 +1,637 @@
+require "json"
+require "securerandom"
+require "digest"
+require "openssl"
+require "fileutils"
+require "sqlite3"
+require "net/http"
+require "uri"
+require "time"
+
+module OneAsk
+  CHECKLIST = [
+    { key: "purpose", label: "Website goal", question: "What should the website help your business or organization accomplish?", choices: ["Share information", "Get inquiries", "Sell products", "Take bookings", "Not sure"], rank: 100 },
+    { key: "audience", label: "Target audience", question: "Who is the website mainly for?", choices: ["Local customers", "Businesses", "Existing clients", "A general audience", "Not sure"], rank: 95 },
+    { key: "pages", label: "Pages and structure", question: "Which pages or sections do you need on the website?", choices: ["Home, About, Services, Contact", "Add a blog or news section", "Add a portfolio or gallery", "Not sure"], rank: 90 },
+    { key: "features", label: "Required features", question: "What should visitors be able to do on the website?", choices: ["Send an inquiry", "Book an appointment", "Buy a product", "Sign in to an account", "Not sure"], rank: 85 },
+    { key: "content", label: "Text and media", question: "Who will provide the website text, photos, and other content?", choices: ["I will provide everything", "I need help creating it", "Use existing materials", "Not sure"], rank: 75 },
+    { key: "brand_assets", label: "Branding", question: "Do you have a logo, brand colors, or design references to use?", choices: ["Yes, I can share them", "I need branding help", "No preference yet", "Not sure"], rank: 70 },
+    { key: "domain_hosting", label: "Domain and hosting", question: "Do you already have a domain name and website hosting?", choices: ["Both are ready", "I have a domain only", "I need both", "Not sure"], rank: 65 },
+    { key: "timeline", label: "Timeline", question: "When would you like the website to be ready?", choices: ["Within 2 weeks", "Within a month", "I have a specific date", "No fixed deadline", "Not sure"], rank: 60 },
+    { key: "integrations", label: "External services", question: "Does the website need to connect to any other tools or services?", choices: ["Email newsletter", "Payments", "Booking or calendar", "Customer-management tool", "No integrations", "Not sure"], rank: 55 },
+    { key: "budget", label: "Budget", question: "What budget range should the developer plan around, and which currency should be used?", choices: ["Under 1,000 (currency to confirm)", "1,000–3,000 (currency to confirm)", "3,000–7,500 (currency to confirm)", "7,500+ (currency to confirm)", "Not sure"], rank: 50 },
+    { key: "maintenance", label: "Ongoing updates", question: "Who will update and maintain the website after it launches?", choices: ["I will manage it", "The developer should help", "Decide later", "Not sure"], rank: 35 }
+  ].freeze
+
+  DELIVERABLES = [
+    { key: "requirements", title: "Approved project requirements" },
+    { key: "sitemap", title: "Page list and site structure" },
+    { key: "content", title: "Client-provided text and media" },
+    { key: "design", title: "Reviewed design direction" },
+    { key: "implementation", title: "Website implementation" },
+    { key: "testing", title: "Responsive and functional testing" },
+    { key: "launch", title: "Launch and handoff" }
+  ].freeze
+
+  class ApiError < StandardError
+    attr_reader :status, :code
+
+    def initialize(status, code, message)
+      super(message)
+      @status = status
+      @code = code
+    end
+  end
+
+  class App
+    MAX_BODY_BYTES = 1_000_000
+    MAX_SOURCE_CHARS = 20_000
+    MAX_ANSWER_CHARS = 2_000
+
+    def initialize(db_path: ENV.fetch("ONEASK_DB_PATH", File.expand_path("data/oneask.sqlite3", __dir__)),
+                   admin_token: ENV["ONEASK_ADMIN_TOKEN"], public_app_url: ENV["ONEASK_PUBLIC_APP_URL"],
+                   extractor: nil)
+      @db_path = db_path
+      @admin_token = admin_token
+      @public_app_url = public_app_url.to_s.sub(%r{/\z}, "")
+      @extractor = extractor || method(:extract_facts)
+      FileUtils.mkdir_p(File.dirname(@db_path), mode: 0o700)
+      migrate
+    end
+
+    def call(method, path, headers = {}, body = nil)
+      return response(200, { status: "ok" }) if method == "GET" && path == "/api/health"
+      return response(204, nil) if method == "OPTIONS"
+
+      segments = path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
+      if method == "POST" && path == "/api/briefs"
+        require_admin(headers)
+        return create_brief(parse_json(body))
+      end
+      if method == "GET" && path == "/api/briefs"
+        require_admin(headers)
+        return response(200, { briefs: list_briefs })
+      end
+
+      if segments[0, 2] == ["api", "briefs"] && segments.length >= 3
+        require_admin(headers)
+        brief_id = segments[2]
+        if segments.length == 3 && method == "GET"
+          return response(200, { brief: fetch_brief(brief_id) })
+        elsif segments[3] == "share-link" && segments.length == 4 && method == "POST"
+          return create_share_link(brief_id)
+        elsif segments[3] == "share-link" && segments.length == 4 && method == "DELETE"
+          return revoke_share_link(brief_id)
+        elsif segments[3] == "follow-up" && segments.length == 4 && method == "POST"
+          return create_follow_up(brief_id)
+        elsif segments[3] == "approve" && segments.length == 4 && method == "POST"
+          return approve_brief(brief_id)
+        elsif segments[3] == "deliverables" && segments.length == 4 && method == "GET"
+          return response(200, { deliverables: fetch_deliverables(brief_id) })
+        elsif segments[3] == "deliverables" && segments.length == 5 && method == "PATCH"
+          return update_deliverable(brief_id, segments[4], parse_json(body))
+        elsif segments[3] == "items" && segments.length == 5 && method == "PATCH"
+          return update_item(brief_id, segments[4], parse_json(body))
+        elsif segments[3] == "export.pdf" && segments.length == 4 && method == "GET"
+          return pdf_response(brief_id)
+        end
+      end
+
+      if segments[0, 2] == ["api", "client-links"] && segments.length >= 3
+        token = segments[2]
+        if segments.length == 3 && method == "GET"
+          return response(200, client_view(token))
+        elsif segments[3] == "answers" && segments.length == 4 && method == "POST"
+          return submit_client_answer(token, parse_json(body))
+        elsif segments[3] == "approvals" && segments.length == 4 && method == "POST"
+          return approve_assumption(token, parse_json(body))
+        end
+      end
+
+      response(404, { error: { code: "not_found", message: "No API route matches this request." } })
+    rescue ApiError => e
+      response(e.status, { error: { code: e.code, message: e.message } })
+    rescue JSON::ParserError
+      response(400, { error: { code: "invalid_json", message: "Request body must contain valid JSON." } })
+    rescue StandardError => e
+      warn("OneAsk API error: #{e.class}: #{e.message}")
+      response(500, { error: { code: "internal_error", message: "The server could not complete the request." } })
+    end
+
+    private
+
+    def response(status, data, headers = {})
+      [status, headers.merge("Content-Type" => "application/json; charset=utf-8"), data.nil? ? "" : JSON.generate(data)]
+    end
+
+    def parse_json(body)
+      raw = body.to_s
+      raise ApiError.new(413, "body_too_large", "Request body exceeds the 1 MB limit.") if raw.bytesize > MAX_BODY_BYTES
+      value = JSON.parse(raw.empty? ? "{}" : raw)
+      raise ApiError.new(400, "invalid_body", "Request JSON must be an object.") unless value.is_a?(Hash)
+      value
+    end
+
+    def require_admin(headers)
+      raise ApiError.new(503, "admin_auth_not_configured", "Set ONEASK_ADMIN_TOKEN before using developer endpoints.") if @admin_token.to_s.empty?
+      authorization = headers["Authorization"] || headers["authorization"]
+      candidate = authorization.to_s.sub(/\ABearer\s+/i, "")
+      valid = secure_equal?(candidate, @admin_token)
+      raise ApiError.new(401, "unauthorized", "A valid Bearer token is required.") unless valid
+    end
+
+    def secure_equal?(left, right)
+      return false unless left.bytesize == right.bytesize
+      difference = 0
+      left.bytes.zip(right.bytes) { |a, b| difference |= a ^ b }
+      difference.zero?
+    end
+
+    def with_db
+      db = SQLite3::Database.new(@db_path)
+      db.results_as_hash = true
+      db.busy_timeout = 5_000
+      db.execute("PRAGMA foreign_keys = ON")
+      yield db
+    ensure
+      db.close if db
+    end
+
+    def migrate
+      with_db do |db|
+        db.execute_batch(<<~SQL)
+          CREATE TABLE IF NOT EXISTS briefs (
+            id TEXT PRIMARY KEY,
+            source_text TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            approved_at TEXT
+          );
+          CREATE TABLE IF NOT EXISTS brief_items (
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            key TEXT NOT NULL,
+            label TEXT NOT NULL,
+            question TEXT NOT NULL,
+            choices_json TEXT NOT NULL,
+            rank INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('confirmed', 'missing', 'assumption')),
+            value TEXT,
+            evidence_quote TEXT,
+            approved INTEGER NOT NULL DEFAULT 0,
+            reviewed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (brief_id, key)
+          );
+          CREATE TABLE IF NOT EXISTS share_links (
+            brief_id TEXT PRIMARY KEY REFERENCES briefs(id) ON DELETE CASCADE,
+            token_hash TEXT NOT NULL UNIQUE,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS answers (
+            id TEXT PRIMARY KEY,
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            item_key TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            not_sure INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS deliverables (
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            key TEXT NOT NULL,
+            title TEXT NOT NULL,
+            done INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL,
+            PRIMARY KEY (brief_id, key)
+          );
+          CREATE TABLE IF NOT EXISTS follow_ups (
+            id TEXT PRIMARY KEY,
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            item_key TEXT NOT NULL,
+            draft TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+        SQL
+        brief_columns = db.execute("PRAGMA table_info(briefs)").map { |column| column["name"] }
+        db.execute("ALTER TABLE briefs ADD COLUMN approved_at TEXT") unless brief_columns.include?("approved_at")
+        item_columns = db.execute("PRAGMA table_info(brief_items)").map { |column| column["name"] }
+        db.execute("ALTER TABLE brief_items ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0") unless item_columns.include?("reviewed")
+      end
+      File.chmod(0o600, @db_path) if File.file?(@db_path)
+    end
+
+    def now
+      Time.now.utc.iso8601
+    end
+
+    def checklist_item(key)
+      CHECKLIST.find { |item| item[:key] == key }
+    end
+
+    def create_brief(payload)
+      source = payload["source_text"].to_s.strip
+      raise ApiError.new(422, "validation_error", "source_text is required.") if source.empty?
+      raise ApiError.new(422, "validation_error", "source_text must be #{MAX_SOURCE_CHARS} characters or fewer.") if source.length > MAX_SOURCE_CHARS
+
+      facts = @extractor.call(source)
+      facts = [] unless facts.is_a?(Array)
+      brief_id = SecureRandom.uuid
+      timestamp = now
+      with_db do |db|
+        db.transaction
+        db.execute("INSERT INTO briefs(id, source_text, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                   [brief_id, source, timestamp, timestamp])
+        CHECKLIST.each do |entry|
+          fact = facts.find { |item| item.is_a?(Hash) && item["key"] == entry[:key] }
+          status, value, quote = validated_fact(source, fact)
+          db.execute(
+            "INSERT INTO brief_items(brief_id, key, label, question, choices_json, rank, status, value, evidence_quote, approved, reviewed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            [brief_id, entry[:key], entry[:label], entry[:question], JSON.generate(entry[:choices]), entry[:rank], status, value, quote]
+          )
+        end
+        DELIVERABLES.each_with_index do |entry, index|
+          db.execute("INSERT INTO deliverables(brief_id, key, title, done, position) VALUES (?, ?, ?, 0, ?)",
+                     [brief_id, entry[:key], entry[:title], index])
+        end
+        db.commit
+      end
+      response(201, { brief: fetch_brief(brief_id) })
+    end
+
+    def validated_fact(source, fact)
+      return ["missing", nil, nil] unless fact
+      key = fact["key"].to_s
+      return ["missing", nil, nil] unless checklist_item(key)
+      value = fact["value"].to_s.strip
+      quote = fact["quote"].to_s
+      return ["missing", nil, nil] if value.empty? || quote.empty? || !source.include?(quote)
+      status = if fact["status"].to_s.downcase == "assumption" || quote.match?(/\b(?:not sure|unsure|maybe|probably|i think|might)\b/i)
+                 "assumption"
+               else
+                 "confirmed"
+               end
+      [status, value[0, 2_000], quote[0, 2_000]]
+    end
+
+    def extract_facts(source)
+      return [] if ENV["OPENAI_API_KEY"].to_s.empty?
+      base = ENV.fetch("OPENAI_BASE_URL", "https://api.openai.com/v1").sub(%r{/\z}, "")
+      uri = URI("#{base}/chat/completions")
+      raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be an HTTP(S) URL with a host.") unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+      keys = CHECKLIST.map { |item| item[:key] }
+      request = Net::HTTP::Post.new(uri)
+      request["Authorization"] = "Bearer #{ENV.fetch('OPENAI_API_KEY')}"
+      request["Content-Type"] = "application/json"
+      request.body = JSON.generate(
+        model: ENV.fetch("OPENAI_MODEL", "gpt-4o-mini"),
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: "Extract only facts explicitly stated by the client. Return JSON {\"facts\":[{\"key\":\"...\",\"value\":\"...\",\"quote\":\"exact source text\",\"status\":\"confirmed|assumption\"}]}. Keys must be selected from #{keys.join(', ')}. Every fact must include an exact verbatim quote from the user text. Omit unsupported or missing details. Mark uncertainty such as 'not sure' as assumption. Never infer a confirmed fact." },
+          { role: "user", content: source }
+        ]
+      )
+      http = Net::HTTP.new(uri.host, uri.port)
+      http.use_ssl = uri.scheme == "https"
+      http.open_timeout = 5
+      http.read_timeout = 25
+      result = http.start { |connection| connection.request(request) }
+      unless result.is_a?(Net::HTTPSuccess)
+        raise ApiError.new(502, "extraction_failed", "The configured extraction service rejected the brief.")
+      end
+      parsed = JSON.parse(result.body)
+      content = parsed.dig("choices", 0, "message", "content")
+      facts = JSON.parse(content.to_s)["facts"]
+      raise ApiError.new(502, "extraction_failed", "The extraction service returned an invalid response.") unless facts.is_a?(Array)
+      facts
+    rescue Net::OpenTimeout, Net::ReadTimeout, Net::HTTPError, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError => e
+      warn("OneAsk extraction request failed: #{e.class}")
+      raise ApiError.new(502, "extraction_unavailable", "The configured extraction service could not be reached.")
+    rescue URI::InvalidURIError
+      raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be a valid HTTP(S) URL.")
+    rescue JSON::ParserError
+      raise ApiError.new(502, "extraction_failed", "The extraction service returned invalid JSON.")
+    end
+
+    def list_briefs
+      with_db do |db|
+        db.execute(<<~SQL).map do |row|
+          SELECT b.id, b.created_at, b.updated_at, b.approved_at,
+                 (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.status = 'missing') AS missing_count,
+                 (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.status = 'assumption' AND i.approved = 0) AS pending_approval_count,
+                 (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.reviewed = 0) AS unreviewed_count,
+                 EXISTS(SELECT 1 FROM share_links s WHERE s.brief_id = b.id AND s.active = 1) AS share_link_active
+          FROM briefs b ORDER BY b.created_at DESC
+        SQL
+          { id: row["id"], status: status_for(row["missing_count"], row["pending_approval_count"], row["unreviewed_count"], row["approved_at"]),
+            missing_count: row["missing_count"], pending_approval_count: row["pending_approval_count"],
+            unreviewed_count: row["unreviewed_count"],
+            share_link_active: row["share_link_active"] == 1, created_at: row["created_at"], updated_at: row["updated_at"] }
+        end
+      end
+    end
+
+    def fetch_brief(id)
+      with_db do |db|
+        brief = db.execute("SELECT * FROM briefs WHERE id = ?", [id]).first
+        raise ApiError.new(404, "brief_not_found", "Brief was not found.") unless brief
+        items = db.execute("SELECT * FROM brief_items WHERE brief_id = ? ORDER BY rank DESC", [id]).map do |row|
+          item_hash(row)
+        end
+        missing_count = items.count { |item| item[:status] == "missing" }
+        pending_count = items.count { |item| item[:status] == "assumption" && !item[:approved] }
+        unreviewed_count = items.count { |item| !item[:reviewed] }
+        {
+          id: brief["id"], source_text: brief["source_text"],
+          status: status_for(missing_count, pending_count, unreviewed_count, brief["approved_at"]),
+          items: items, next_question: items.find { |item| item[:status] == "missing" },
+          approved_at: brief["approved_at"],
+          created_at: brief["created_at"], updated_at: brief["updated_at"]
+        }
+      end
+    end
+
+    def status_for(missing_count, pending_count, unreviewed_count, approved_at)
+      return "collecting" if missing_count.to_i.positive?
+      return "needs_approval" if pending_count.to_i.positive?
+      return "ready_for_review" if unreviewed_count.to_i.positive?
+      return "approved" unless approved_at.to_s.empty?
+      "ready_for_approval"
+    end
+
+    def item_hash(row)
+      { key: row["key"], label: row["label"], question: row["question"],
+        choices: JSON.parse(row["choices_json"]), rank: row["rank"], status: row["status"],
+        value: row["value"], evidence_quote: row["evidence_quote"], approved: row["approved"] == 1,
+        reviewed: row["reviewed"] == 1 }
+    end
+
+    def create_share_link(id)
+      fetch_brief(id)
+      token = SecureRandom.urlsafe_base64(32, false)
+      with_db do |db|
+        db.execute(
+          "INSERT INTO share_links(brief_id, token_hash, active, created_at) VALUES (?, ?, 1, ?) ON CONFLICT(brief_id) DO UPDATE SET token_hash = excluded.token_hash, active = 1, created_at = excluded.created_at",
+          [id, Digest::SHA256.hexdigest(token), now]
+        )
+      end
+      client_url = @public_app_url.empty? ? nil : "#{@public_app_url}/?client_token=#{URI.encode_www_form_component(token)}"
+      response(201, { token: token, client_url: client_url, api_url: "/api/client-links/#{token}",
+                     note: "The token is shown only in this response. Store it securely." })
+    end
+
+    def revoke_share_link(id)
+      with_db do |db|
+        brief_exists!(db, id)
+        link = db.execute("SELECT active FROM share_links WHERE brief_id = ?", [id]).first
+        raise ApiError.new(404, "share_link_not_found", "No share link exists for this brief.") unless link
+        db.execute("UPDATE share_links SET active = 0 WHERE brief_id = ?", [id])
+      end
+      response(200, { revoked: true })
+    end
+
+    def share_brief(token)
+      digest = Digest::SHA256.hexdigest(token)
+      with_db do |db|
+        link = db.execute("SELECT brief_id FROM share_links WHERE token_hash = ? AND active = 1", [digest]).first
+        raise ApiError.new(404, "client_link_not_found", "This client link is invalid or has been revoked.") unless link
+        link["brief_id"]
+      end
+    end
+
+    def client_view(token)
+      id = share_brief(token)
+      brief = fetch_brief(id)
+      items = brief[:items]
+      next_question = items.find { |item| item[:status] == "missing" }
+      pending_approvals = items.select { |item| item[:status] == "assumption" && !item[:approved] }
+                               .map { |item| { key: item[:key], label: item[:label], value: item[:value] } }
+      {
+        brief_id: id, status: brief[:status], complete: next_question.nil?,
+        question: next_question && { key: next_question[:key], label: next_question[:label],
+                                     prompt: next_question[:question], choices: next_question[:choices] },
+        pending_approvals: pending_approvals
+      }
+    end
+
+    def submit_client_answer(token, payload)
+      answer = payload["answer"].to_s.strip
+      key = payload["key"].to_s
+      raise ApiError.new(422, "validation_error", "answer is required.") if answer.empty?
+      raise ApiError.new(422, "validation_error", "answer must be #{MAX_ANSWER_CHARS} characters or fewer.") if answer.length > MAX_ANSWER_CHARS
+      not_sure = answer.match?(/\A(?:not sure|unsure|i don't know|i do not know)\.?\z/i)
+      id = nil
+      with_db do |db|
+        db.transaction(:immediate)
+        link = db.execute("SELECT brief_id FROM share_links WHERE token_hash = ? AND active = 1",
+                          [Digest::SHA256.hexdigest(token)]).first
+        raise ApiError.new(404, "client_link_not_found", "This client link is invalid or has been revoked.") unless link
+        id = link["brief_id"]
+        active = db.execute("SELECT key FROM brief_items WHERE brief_id = ? AND status = 'missing' ORDER BY rank DESC LIMIT 1",
+                            [id]).first
+        raise ApiError.new(409, "no_open_question", "There is no unanswered checklist question.") unless active
+        raise ApiError.new(409, "not_current_question", "Answer the current highest-priority question first.") unless active["key"] == key
+        status = not_sure ? "assumption" : "confirmed"
+        quote = not_sure ? nil : answer
+        db.execute("UPDATE brief_items SET status = ?, value = ?, evidence_quote = ?, approved = 0, reviewed = 0 WHERE brief_id = ? AND key = ?",
+                   [status, answer, quote, id, key])
+        db.execute("INSERT INTO answers(id, brief_id, item_key, answer, not_sure, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                   [SecureRandom.uuid, id, key, answer, not_sure ? 1 : 0, now])
+        db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        db.commit
+      end
+      response(200, { accepted: true, client_view: client_view(token) })
+    end
+
+    def approve_assumption(token, payload)
+      id = share_brief(token)
+      key = payload["key"].to_s
+      approved = payload["approved"]
+      raise ApiError.new(422, "validation_error", "approved must be true or false.") unless approved == true || approved == false
+      with_db do |db|
+        row = db.execute("SELECT status FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
+        raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
+        raise ApiError.new(409, "not_an_assumption", "Only assumptions can be approved through the client link.") unless row["status"] == "assumption"
+        db.execute("UPDATE brief_items SET approved = ? WHERE brief_id = ? AND key = ?", [approved ? 1 : 0, id, key])
+        db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+      end
+      response(200, { approved: approved, client_view: client_view(token) })
+    end
+
+    def update_item(id, key, payload)
+      known = checklist_item(key)
+      raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless known
+      allowed = %w[status value evidence_quote reviewed]
+      raise ApiError.new(422, "validation_error", "Only status, value, evidence_quote, and reviewed may be updated.") unless (payload.keys - allowed).empty?
+      with_db do |db|
+        brief = db.execute("SELECT source_text FROM briefs WHERE id = ?", [id]).first
+        raise ApiError.new(404, "brief_not_found", "Brief was not found.") unless brief
+        row = db.execute("SELECT * FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
+        raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
+        status = payload.fetch("status", row["status"])
+        raise ApiError.new(422, "validation_error", "status must be confirmed, missing, or assumption.") unless %w[confirmed missing assumption].include?(status)
+        value = payload.fetch("value", row["value"]).to_s.strip
+        quote = payload.key?("evidence_quote") ? payload["evidence_quote"].to_s : row["evidence_quote"]
+        quote_text = quote.to_s
+        approved = row["approved"] == 1
+        reviewed = payload.fetch("reviewed", true)
+        raise ApiError.new(422, "validation_error", "reviewed must be true or false.") unless reviewed == true || reviewed == false
+        if status == "confirmed"
+          answer_quote = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? LIMIT 1", [id, key, quote_text])
+          unless !quote_text.empty? && (brief["source_text"].include?(quote_text) || answer_quote)
+            raise ApiError.new(422, "evidence_required", "Confirmed items require a non-empty quote copied from client-provided text or an answer.")
+          end
+          uncertain_answer = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? AND not_sure = 1 LIMIT 1", [id, key, quote_text])
+          if quote_text.match?(/\b(?:not sure|unsure|maybe|probably|i think|might)\b/i) || uncertain_answer
+            raise ApiError.new(422, "uncertain_evidence", "Uncertain client statements must remain assumptions.")
+          end
+          raise ApiError.new(422, "validation_error", "Confirmed items require a value.") if value.empty?
+        elsif status == "missing"
+          value = nil
+          quote = nil
+          approved = false
+        elsif status == "assumption"
+          answer_quote = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? LIMIT 1", [id, key, quote_text]) unless quote_text.empty?
+          if !quote_text.empty? && !brief["source_text"].include?(quote_text) && !answer_quote
+            raise ApiError.new(422, "evidence_required", "Assumption quotes must match client-provided text or an answer exactly.")
+          end
+          approved = false if row["status"] != "assumption" || value != row["value"] || quote != row["evidence_quote"]
+        end
+        approved = false unless status == "assumption"
+        db.execute("UPDATE brief_items SET status = ?, value = ?, evidence_quote = ?, approved = ?, reviewed = ? WHERE brief_id = ? AND key = ?",
+                   [status, value, quote, approved ? 1 : 0, reviewed ? 1 : 0, id, key])
+        db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+      end
+      response(200, { item: fetch_brief(id)[:items].find { |item| item[:key] == key } })
+    end
+
+    def approve_brief(id)
+      with_db do |db|
+        db.transaction(:immediate)
+        brief_exists!(db, id)
+        missing_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND status = 'missing'", [id])
+        pending_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND status = 'assumption' AND approved = 0", [id])
+        unreviewed_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND reviewed = 0", [id])
+        raise ApiError.new(409, "missing_items", "Resolve every Missing checklist item before approving the brief.") if missing_count.to_i.positive?
+        raise ApiError.new(409, "assumptions_pending", "Get client approval for every assumption before approving the brief.") if pending_count.to_i.positive?
+        raise ApiError.new(409, "items_unreviewed", "Review every brief item before approving the brief.") if unreviewed_count.to_i.positive?
+        db.execute("UPDATE briefs SET approved_at = ?, updated_at = ? WHERE id = ?", [now, now, id])
+        db.commit
+      end
+      response(200, { brief: fetch_brief(id) })
+    end
+
+    def create_follow_up(id)
+      brief = fetch_brief(id)
+      blocker = brief[:next_question]
+      raise ApiError.new(409, "no_blocker", "There is no missing checklist item to follow up on.") unless blocker
+      choices = blocker[:choices].join(", ")
+      draft = "Hi! I’m putting together your website brief. To unblock #{blocker[:label].downcase}, #{blocker[:question].downcase} You can choose one of these options: #{choices}. If you’re unsure, just reply “Not sure” and I’ll note it as an assumption for your review."
+      with_db do |db|
+        db.execute("INSERT INTO follow_ups(id, brief_id, item_key, draft, created_at) VALUES (?, ?, ?, ?, ?)",
+                   [SecureRandom.uuid, id, blocker[:key], draft, now])
+      end
+      response(201, { item_key: blocker[:key], draft: draft })
+    end
+
+    def fetch_deliverables(id)
+      with_db do |db|
+        brief_exists!(db, id)
+        db.execute("SELECT key, title, done FROM deliverables WHERE brief_id = ? ORDER BY position", [id]).map do |row|
+          { key: row["key"], title: row["title"], done: row["done"] == 1 }
+        end
+      end
+    end
+
+    def update_deliverable(id, key, payload)
+      done = payload["done"]
+      raise ApiError.new(422, "validation_error", "done must be true or false.") unless done == true || done == false
+      with_db do |db|
+        brief_exists!(db, id)
+        exists = db.execute("SELECT 1 FROM deliverables WHERE brief_id = ? AND key = ?", [id, key]).first
+        raise ApiError.new(404, "deliverable_not_found", "Deliverable was not found.") unless exists
+        db.execute("UPDATE deliverables SET done = ? WHERE brief_id = ? AND key = ?", [done ? 1 : 0, id, key])
+        db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+      end
+      response(200, { key: key, done: done })
+    end
+
+    def brief_exists!(db, id)
+      raise ApiError.new(404, "brief_not_found", "Brief was not found.") unless db.get_first_value("SELECT 1 FROM briefs WHERE id = ?", [id])
+    end
+
+    def pdf_response(id)
+      brief = fetch_brief(id)
+      raise ApiError.new(409, "brief_not_approved", "Review every item and approve the brief before exporting the PDF.") unless brief[:status] == "approved"
+      deliverables = fetch_deliverables(id)
+      lines = ["OneAsk - Website project brief", "Brief: #{brief[:id]}",
+               "Status: #{brief[:status]}", "Updated: #{brief[:updated_at]}", "",
+               "CLIENT REQUEST", brief[:source_text], "", "BRIEF ITEMS"]
+      brief[:items].each do |item|
+        lines << "#{item[:label]} [#{item[:status]}#{item[:status] == 'assumption' ? (item[:approved] ? ', approved' : ', approval needed') : ''}]"
+        lines << "Value: #{item[:value]}" if item[:value]
+        lines << "Client quote: #{item[:evidence_quote]}" if item[:evidence_quote]
+        lines << "Question: #{item[:question]}" if item[:status] == "missing"
+        lines << ""
+      end
+      lines << "DELIVERABLES"
+      deliverables.each { |item| lines << "#{item[:done] ? '[x]' : '[ ]'} #{item[:title]}" }
+      pdf = build_pdf(lines)
+      [200, { "Content-Type" => "application/pdf", "Content-Disposition" => "attachment; filename=\"oneask-brief-#{id}.pdf\"" }, pdf]
+    end
+
+    def build_pdf(lines)
+      printable = lines.flat_map { |line| wrap_pdf_line(line) }
+      page_lines = printable.each_slice(48).to_a
+      page_lines = [[]] if page_lines.empty?
+      font_id = 3 + (page_lines.length * 2)
+      objects = []
+      page_ids = page_lines.each_index.map { |index| 3 + index * 2 }
+      objects[0] = "<< /Type /Catalog /Pages 2 0 R >>"
+      objects[1] = "<< /Type /Pages /Kids [#{page_ids.map { |id| "#{id} 0 R" }.join(' ')}] /Count #{page_ids.length} >>"
+      page_lines.each_with_index do |content_lines, index|
+        page_id = 3 + index * 2
+        stream_id = page_id + 1
+        content = +"BT\n/F1 10 Tf\n50 790 Td\n14 TL\n"
+        content_lines.each do |line|
+          content << "(#{pdf_escape(line)}) Tj\nT*\n"
+        end
+        content << "ET\n"
+        objects[page_id - 1] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 #{font_id} 0 R >> >> /Contents #{stream_id} 0 R >>"
+        objects[stream_id - 1] = "<< /Length #{content.bytesize} >>\nstream\n#{content}endstream"
+      end
+      objects[font_id - 1] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+      output = +"%PDF-1.4\n"
+      offsets = [0]
+      objects.each_with_index do |object, index|
+        offsets << output.bytesize
+        output << "#{index + 1} 0 obj\n#{object}\nendobj\n"
+      end
+      xref_offset = output.bytesize
+      output << "xref\n0 #{objects.length + 1}\n0000000000 65535 f \n"
+      offsets.drop(1).each { |offset| output << format("%010d 00000 n \n", offset) }
+      output << "trailer\n<< /Size #{objects.length + 1} /Root 1 0 R >>\nstartxref\n#{xref_offset}\n%%EOF\n"
+      output
+    end
+
+    def wrap_pdf_line(line)
+      ascii = line.to_s.encode("US-ASCII", invalid: :replace, undef: :replace, replace: "?")
+      return [""] if ascii.empty?
+      words = ascii.split(/\s+/).flat_map { |word| word.scan(/.{1,88}/) }
+      result = []
+      current = +""
+      words.each do |word|
+        if !current.empty? && current.length + word.length + 1 > 88
+          result << current
+          current = +""
+        end
+        current << " " unless current.empty?
+        current << word[0, 88]
+      end
+      result << current unless current.empty?
+      result
+    end
+
+    def pdf_escape(text)
+      text.gsub(/[\\()]/) { |character| "\\#{character}" }
+    end
+  end
+end

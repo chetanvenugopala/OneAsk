@@ -471,7 +471,7 @@ function FMark({ className }: { className?: string }) {
   )
 }
 
-const BUILD_STEPS = ["Reading the client request", "Extracting confirmed details", "Flagging unclear wording", "Preparing the deliverables", "Ranking follow-up questions"]
+const BUILD_STEPS = ["Reading the client request", "Extracting confirmed details", "Flagging assumptions for approval", "Preparing the deliverables", "Ranking follow-up questions"]
 
 /* ------------------------------------------------------------------ */
 /* Template                                                            */
