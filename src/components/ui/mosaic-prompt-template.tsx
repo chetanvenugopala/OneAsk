@@ -884,9 +884,16 @@ export default function MosaicPromptTemplate({
       card.style.removeProperty("height")
       return
     }
+    const compact = typeof window !== "undefined" && (window.innerWidth <= 760 || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches))
     const kids = card.querySelectorAll(".mpt-enter")
-    const tw = gsap.fromTo(card, { height: from }, { height: card.scrollHeight, duration: 0.6, ease: "expo.out", clearProps: "height" })
-    const tk = gsap.fromTo(kids, { opacity: 0, y: 12, filter: "blur(6px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.55, stagger: 0.05, ease: "power3.out", clearProps: "filter,transform" })
+    const tw = gsap.fromTo(card, { height: from }, { height: card.scrollHeight, duration: compact ? 0.38 : 0.6, ease: "expo.out", clearProps: "height" })
+    const tk = gsap.fromTo(
+      kids,
+      compact ? { opacity: 0, y: 8 } : { opacity: 0, y: 12, filter: "blur(6px)" },
+      compact
+        ? { opacity: 1, y: 0, duration: 0.35, stagger: 0.03, ease: "power3.out", clearProps: "transform" }
+        : { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.55, stagger: 0.05, ease: "power3.out", clearProps: "filter,transform" },
+    )
     return () => {
       tw.kill()
       tk.kill()
@@ -1057,11 +1064,13 @@ export default function MosaicPromptTemplate({
     root.dataset.sky = "webgl"
 
     const state = mixRef.current
+    const isMobileSky = () => window.innerWidth <= 760 || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches)
     let w = 0
     let h = 0
     const size = () => {
       const r = sky.getBoundingClientRect()
-      const scale = Math.min(window.devicePixelRatio || 1, 1.25) * 0.5
+      const mobile = isMobileSky()
+      const scale = mobile ? 0.35 : Math.min(window.devicePixelRatio || 1, 1.25) * 0.5
       w = Math.max(1, Math.round(r.width * scale))
       h = Math.max(1, Math.round(r.height * scale))
       canvas.width = w
@@ -1077,6 +1086,7 @@ export default function MosaicPromptTemplate({
     let tabHidden = typeof document !== "undefined" ? document.hidden : false
     let raf = 0
     let disposed = false
+    let lastDraw = 0
     const t0 = performance.now()
     let ptrOn = 0
 
@@ -1089,20 +1099,24 @@ export default function MosaicPromptTemplate({
     const frame = (now: number) => {
       raf = 0
       if (disposed || !visible || tabHidden) return
-      if (!reduced || state.dirty) {
-        state.dirty = false
-        ptrOn += (state.ptrOn - ptrOn) * 0.08
-        const rAge = (now - state.rippleAt) / 1100
-        const rActive = UI_FEATURES.reactiveMosaic && !reduced && rAge >= 0 && rAge < 1
-        gl.uniform2f(U.res, w, h)
-        gl.uniform1f(U.time, reduced ? 12.0 : (now - t0) / 1000)
-        gl.uniform1f(U.mix, state.a + state.b)
-        gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1])
-        gl.uniform1f(U.ptrOn, reduced ? 0 : ptrOn)
-        gl.uniform1f(U.reactive, UI_FEATURES.reactiveMosaic && !reduced ? 1 : 0)
-        gl.uniform1f(U.ripple, rActive ? rAge : 0)
-        gl.uniform1f(U.rippleOn, rActive ? Math.sin(rAge * Math.PI) * (1 - rAge) : 0)
-        gl.drawArrays(gl.TRIANGLES, 0, 3)
+      const minInterval = isMobileSky() ? 32 : 0
+      if (state.dirty || reduced || now - lastDraw >= minInterval) {
+        if (!reduced || state.dirty) {
+          lastDraw = now
+          state.dirty = false
+          ptrOn += (state.ptrOn - ptrOn) * 0.08
+          const rAge = (now - state.rippleAt) / 1100
+          const rActive = UI_FEATURES.reactiveMosaic && !reduced && rAge >= 0 && rAge < 1
+          gl.uniform2f(U.res, w, h)
+          gl.uniform1f(U.time, reduced ? 12.0 : (now - t0) / 1000)
+          gl.uniform1f(U.mix, state.a + state.b)
+          gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1])
+          gl.uniform1f(U.ptrOn, reduced ? 0 : ptrOn)
+          gl.uniform1f(U.reactive, UI_FEATURES.reactiveMosaic && !reduced ? 1 : 0)
+          gl.uniform1f(U.ripple, rActive ? rAge : 0)
+          gl.uniform1f(U.rippleOn, rActive ? Math.sin(rAge * Math.PI) * (1 - rAge) : 0)
+          gl.drawArrays(gl.TRIANGLES, 0, 3)
+        }
       }
       if (!reduced) raf = requestAnimationFrame(frame)
     }
@@ -1266,8 +1280,32 @@ export default function MosaicPromptTemplate({
 
       const heroPx = q(".mpt-hero .mpt-px") as Element[]
       const heroGlyphs = q(".mpt-hero .mpt-glyph") as Element[]
+      const compact = window.innerWidth <= 760 || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches)
 
-      if (!R) {
+      if (!R && compact) {
+        // lightweight mobile choreography: animate glyph groups + pure transform/opacity (no per-pixel SVG or blur filters)
+        const intro = gsap.timeline({ defaults: { ease: "power3.out" } })
+        intro
+          .fromTo(heroGlyphs, { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: 0.7, stagger: { amount: 0.28, from: "start" }, clearProps: "transform" })
+          .fromTo(q(".mpt-composer"), { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.65, clearProps: "transform" }, 0.2)
+          .fromTo(q(".mpt-cue .mpt-picon, .mpt-brand, .mpt-burger"), { opacity: 0 }, { opacity: 1, duration: 0.55 }, 0.15)
+
+        const out = gsap.timeline({
+          scrollTrigger: { trigger: hero, scroller, start: "top top", end: "bottom top", scrub: 0.5 },
+        })
+        out.to(q(".mpt-composer-wrap, .mpt-cue"), { y: -36, opacity: 0, ease: "power1.in" }, 0)
+
+        const fadeUp = (targets: Element[], trigger: Element) =>
+          gsap.fromTo(
+            targets,
+            { y: 20, opacity: 0 },
+            { y: 0, opacity: 1, duration: 0.55, stagger: 0.06, ease: "power3.out", clearProps: "transform", scrollTrigger: { trigger, scroller, start: "top 86%", toggleActions: "play none none none" } },
+          )
+        fadeUp(q(".mpt-pricing .mpt-sec-head") as Element[], pricingEl)
+        fadeUp(q(".mpt-plan") as Element[], q(".mpt-plans")[0])
+        fadeUp(q(".mpt-features .mpt-sec-head") as Element[], featuresEl)
+        fadeUp(q(".mpt-feature") as Element[], q(".mpt-features-grid")[0])
+      } else if (!R) {
         // intro: the pixels fly in from everywhere and assemble the headline
         const intro = gsap.timeline({ defaults: { ease: "expo.out" } })
         intro
@@ -2350,25 +2388,34 @@ const MPT_CSS = `
 .mpt-sheet-panel{display:grid;gap:4px;padding:12px;border-radius:18px;background:rgba(20,20,24,.92);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 20px 50px rgba(0,0,0,.5)}
 .mpt-sheet .mpt-link{text-align:left;padding:12px;font-size:16px}
 .mpt-cta-wide{width:100%;margin-top:6px}
+.mpt-header.is-scrolled .mpt-bar,.mpt-sheet-panel{backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.mpt-glass{will-change:auto;transform-style:flat;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .mpt-hero{padding:84px 22px 88px;gap:30px;--mpt-pxs:5.6px}
 .mpt-h1 .mpt-ptext{width:min(calc(var(--mpt-pxs) * var(--w)),calc(min(100cqi - 44px,1100px) * var(--w) / var(--wmax)))}
 .mpt-section{padding-inline:22px}
 .mpt-sec-title{width:min(calc(var(--mpt-pxs) * .8 * var(--w)),calc(100cqi - 24px))}
-.mpt-composer{padding:18px 14px 14px 18px;border-radius:22px}
+.mpt-composer{padding:18px 14px 14px 18px;border-radius:22px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
 .mpt-tools{flex-direction:column;align-items:stretch;gap:14px;margin-top:16px}
 .mpt-right{justify-content:flex-end}
 .mpt-model-wrap{margin-right:auto}
 .mpt-menu{left:0;right:auto;transform-origin:10% 100%}
+.mpt-missing-chip{min-height:36px;padding:0 14px}
+.mpt-compare-handle{width:44px}
 .mpt-features-grid{grid-template-columns:minmax(0,1fr)}
 .mpt-plans{grid-template-columns:minmax(0,1fr);max-width:520px;margin:0 auto}
+.mpt-plan{padding:22px 20px}
 .mpt-feature{min-height:0}
 .mpt-done{grid-template-columns:1fr}
+.mpt-done-actions .mpt-ghost,.mpt-done-actions .mpt-solid{min-height:42px}
+.mpt-foot-links{flex-wrap:wrap;gap:14px 20px}
+.mpt-foot-links button{min-height:36px;padding:4px 2px}
+.mpt-root :where(button){touch-action:manipulation}
 .mpt-device{justify-self:center}
 .mpt-hint{display:none}
 }
 @media (max-width:420px){
-.mpt-chip{height:30px;padding:0 9px 0 8px;font-size:12px}
-.mpt-input,.mpt-ph{font-size:15px}
+.mpt-chip{height:34px;padding:0 10px 0 9px;font-size:12.5px}
+.mpt-input,.mpt-ph{font-size:16px}
 }
 
 .mpt-root[data-motion="reduced"] *{animation:none;transition-duration:.01ms}
