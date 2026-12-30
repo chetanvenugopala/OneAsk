@@ -82,6 +82,7 @@ export type MosaicBrief = {
   items: MosaicBriefItem[]
   next_question: MosaicBriefItem | null
   deliverables: MosaicDeliverable[]
+  client_url?: string
 }
 
 export interface MosaicPromptTemplateProps {
@@ -115,6 +116,8 @@ export interface MosaicPromptTemplateProps {
   onPlanSelect?: (plan: MosaicPlan, yearly: boolean) => void
   /** Enable calling the Ruby backend POST /api/refine endpoint on submit. */
   enableRefinement?: boolean
+  /** Hide attachment controls when the submit handler does not process uploads. */
+  attachmentsEnabled?: boolean
   className?: string
 }
 
@@ -538,6 +541,7 @@ export default function MosaicPromptTemplate({
   footerNote = "Made from a sentence.",
   accent = "ice",
   height = "100svh",
+  attachmentsEnabled = true,
   onSubmit,
   onGetStarted,
   onPlanSelect,
@@ -578,6 +582,7 @@ export default function MosaicPromptTemplate({
   const [refineFailed, setRefineFailed] = React.useState(false)
   const [emptyError, setEmptyError] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
+  const [copiedClientLink, setCopiedClientLink] = React.useState(false)
   const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done")
   const [platform, setPlatform] = React.useState(0)
   const [model, setModel] = React.useState(0)
@@ -1589,7 +1594,6 @@ export default function MosaicPromptTemplate({
           <rect className="mpt-cursor-pixel" x="25" y="28" width="2" height="2" />
         </svg>
       </div>
-
       <div ref={skyRef} className="mpt-sky" aria-hidden="true">
         <div className="mpt-grain" />
       </div>
@@ -1774,7 +1778,8 @@ export default function MosaicPromptTemplate({
                           </div>
                         )}
                       </div>
-                      <button type="button" className="mpt-attach" aria-label="Attach a sketch or screenshot" onClick={() => fileRef.current?.click()}>
+                      {attachmentsEnabled && (
+                        <button type="button" className="mpt-attach" aria-label="Attach a sketch or screenshot" onClick={() => fileRef.current?.click()}>
                         <svg viewBox="0 0 20 20" aria-hidden="true">
                           <path
                             d="M13.5 6.5l-5.8 5.8a1.6 1.6 0 002.3 2.3l6-6a3.2 3.2 0 00-4.5-4.5l-6.2 6.2a4.8 4.8 0 006.8 6.8l5.3-5.3"
@@ -1785,21 +1790,24 @@ export default function MosaicPromptTemplate({
                             strokeLinejoin="round"
                           />
                         </svg>
-                      </button>
-                      <input
-                        ref={fileRef}
-                        type="file"
-                        multiple
-                        accept="image/*,.pdf,.fig,.sketch"
-                        aria-label="Attach a sketch or screenshot"
-                        className="mpt-sr"
-                        tabIndex={-1}
-                        onChange={(e) => {
-                          const list = Array.from(e.target.files || []).map((f) => f.name)
-                          if (list.length) setFiles((fs) => fs.concat(list).slice(0, 4))
-                          e.target.value = ""
-                        }}
-                      />
+                        </button>
+                      )}
+                      {attachmentsEnabled && (
+                        <input
+                          ref={fileRef}
+                          type="file"
+                          multiple
+                          accept="image/*,.pdf,.fig,.sketch"
+                          aria-label="Attach a sketch or screenshot"
+                          className="mpt-sr"
+                          tabIndex={-1}
+                          onChange={(e) => {
+                            const list = Array.from(e.target.files || []).map((f) => f.name)
+                            if (list.length) setFiles((fs) => fs.concat(list).slice(0, 4))
+                            e.target.value = ""
+                          }}
+                        />
+                      )}
                       <button type="submit" className="mpt-send" aria-label="Extract brief" data-ready={empty ? "false" : "true"}>
                         <PixelIcon name="arrow" />
                       </button>
@@ -1855,6 +1863,23 @@ export default function MosaicPromptTemplate({
                       <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
                     )}
                     <div className="mpt-done-actions mpt-enter">
+                      {brief?.client_url && (
+                        <button
+                          type="button"
+                          className="mpt-ghost"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(brief.client_url || "")
+                              setCopiedClientLink(true)
+                              window.setTimeout(() => setCopiedClientLink(false), 2000)
+                            } catch {
+                              setSubmitError("Could not copy the client link. Open the link below and copy it from the address bar.")
+                            }
+                          }}
+                        >
+                          {copiedClientLink ? "Link copied" : "Copy client link"}
+                        </button>
+                      )}
                       {refined && (
                         <>
                           <button type="button" className="mpt-ghost" onClick={copyRefined} aria-live="polite">
@@ -1898,6 +1923,11 @@ export default function MosaicPromptTemplate({
                           </article>
                         ))}
                       </div>
+                      {brief.client_url && (
+                        <p className="mpt-result-link mpt-enter">
+                          Client questionnaire: <a href={brief.client_url} target="_blank" rel="noreferrer">{brief.client_url}</a>
+                        </p>
+                      )}
                     </>
                   ) : !refined ? (
                     <div className="mpt-device mpt-enter" data-kind={/mobile|phone/i.test(built.platform) ? "phone" : "screen"} aria-hidden="true">
@@ -2303,6 +2333,8 @@ const MPT_CSS = `
 .mpt-result-status[data-status="missing"]{color:#c3c3cc}
 .mpt-result-item p{margin-top:4px;font-size:12px;line-height:1.45;color:#d4d4da}
 .mpt-result-item blockquote{margin-top:3px;font-size:10px;line-height:1.4;color:#8f9098}
+.mpt-result-link{width:100%;overflow-wrap:anywhere;font-size:12px;color:#c5c6cf}
+.mpt-result-link a{color:var(--mpt-a2);text-decoration:underline;text-underline-offset:3px}
 .mpt-device{width:150px;padding:10px;border-radius:20px;background:linear-gradient(180deg,#17171b,#0f0f12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 16px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:7px;transform:rotate(3deg)}
 .mpt-device[data-kind="screen"]{width:210px;border-radius:14px;transform:rotate(-2deg)}
 .mpt-device-top{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:600;color:#ececef;white-space:nowrap;overflow:hidden}

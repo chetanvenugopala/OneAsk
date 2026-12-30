@@ -3,7 +3,7 @@ require_relative "oneask"
 
 module OneAsk
   module VercelHandler
-    def self.build(path, app: nil)
+    def self.build(path = nil, app: nil)
       ENV["ONEASK_DB_PATH"] ||= File.join(Dir.tmpdir, "oneask.sqlite3")
       app ||= App.new
 
@@ -14,7 +14,7 @@ module OneAsk
         client_ip = "127.0.0.1" if client_ip.empty?
         status, response_headers, body = app.call(
           request.request_method,
-          path,
+          path || request.path,
           request_headers,
           request.body,
           client_ip

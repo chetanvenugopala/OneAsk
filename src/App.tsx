@@ -1,6 +1,7 @@
 "use client"
 
 import MosaicPromptTemplate, { type MosaicBrief, type MosaicBriefItem, type MosaicDeliverable, type MosaicSubmit } from "@/components/ui/mosaic-prompt-template"
+import ClientQuestionnaire from "@/components/ClientQuestionnaire"
 
 const API_BASE_URL = (import.meta.env.VITE_ONEASK_API_URL || "").replace(/\/+$/, "")
 
@@ -36,11 +37,11 @@ function isBrief(value: unknown): value is Omit<MosaicBrief, "deliverables"> {
   return value.items.every(isBriefItem)
 }
 
-async function extractBrief({ prompt, signal }: MosaicSubmit): Promise<MosaicBrief> {
+async function extractBrief({ prompt, model, signal }: MosaicSubmit): Promise<MosaicBrief> {
   const response = await fetch(`${API_BASE_URL}/api/public/briefs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ source_text: prompt }),
+    body: JSON.stringify({ source_text: prompt, mode: model.toLowerCase().includes("fast") ? "fast" : "thorough" }),
     signal,
   })
 
@@ -58,16 +59,26 @@ async function extractBrief({ prompt, signal }: MosaicSubmit): Promise<MosaicBri
 
   const brief = isRecord(payload) ? payload.brief : null
   const deliverables = isRecord(payload) ? payload.deliverables : null
+  const clientToken = isRecord(payload) && typeof payload.client_token === "string" ? payload.client_token : null
+  const clientUrl = isRecord(payload) && typeof payload.client_url === "string" ? payload.client_url : null
   if (!isBrief(brief) || !Array.isArray(deliverables) || !deliverables.every(isDeliverable)) {
     throw new Error("OneAsk returned an incomplete brief. Please try again.")
   }
-  return { ...brief, deliverables }
+  const localClientUrl = clientToken
+    ? `${window.location.origin}/?client_token=${encodeURIComponent(clientToken)}`
+    : undefined
+  return { ...brief, deliverables, client_url: clientUrl || localClientUrl }
 }
 
 export default function Demo() {
+  const clientToken = new URLSearchParams(window.location.search).get("client_token")
+  if (clientToken) return <ClientQuestionnaire token={clientToken} />
+
   return (
     <MosaicPromptTemplate
       onSubmit={extractBrief}
+      platforms={[]}
+      attachmentsEnabled={false}
       brand="OneAsk"
       headline={["Turn vague asks", "into clear briefs"]}
       prompts={[
@@ -77,12 +88,6 @@ export default function Demo() {
         "I need a mobile app for dog grooming appointments, reminders, and online deposits.",
         "Help me build a membership site for a neighborhood art club with events and member profiles.",
         "We need a home-repair booking site with service areas, quote requests, and a way to track jobs.",
-      ]}
-      platforms={[
-        { label: "Client brief", icon: "window" },
-        { label: "Question flow", icon: "chat" },
-        { label: "Deliverables", icon: "bars" },
-        { label: "Private link", icon: "eye" },
       ]}
       models={["Fast extract", "Thorough brief"]}
       features={[

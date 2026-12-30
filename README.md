@@ -4,7 +4,9 @@ OneAsk is a client-brief tool for freelance website developers and small agencie
 
 ## Features
 
-- **Example prompts:** Ready-made messy requests (`Portfolio website`, `Online store`, `App redesign`) that load straight into the composer.
+- **Example prompts:** Six ready-made requests that load straight into the composer.
+- **Brief creation:** Choose Fast (local rules) or Thorough (configured extractor; local rules when no model key is set), then get a brief and a shareable client questionnaire link.
+- **Client questionnaire:** Clients answer the highest-priority missing question one at a time, provide corrections to assumptions, and approve corrected or existing assumptions.
 - **UI feature flags ([`src/config/uiFeatures.ts`](src/config/uiFeatures.ts)):** Toggle any added UI feature independently:
   - `missingInfoChips`: Glass chips (`+ Budget`, `+ Timeline`, `+ Audience`, `+ Goal`) for missing details.
   - `vaguenessMeter`: Pixel-segmented clarity meter (`Vague` / `Getting there` / `Clear`).
@@ -47,6 +49,8 @@ npm.cmd run backend
 ```
 
 The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API stores SQLite data in `backend/data/oneask.sqlite3` (ignored by Git). Never commit `.env` files or place API keys in frontend code.
+
+The public composer creates a brief through `POST /api/public/briefs` and displays a client link. The questionnaire is served at `/?client_token=...`; its answers and assumption approvals use the `/api/client-links/:token` routes. In production, set `ONEASK_PUBLIC_APP_URL` to the public frontend origin. The Vercel Ruby routes are present, but their default SQLite database is ephemeral; see the production limitation below before using hosted data.
 
 ## Backend configuration
 

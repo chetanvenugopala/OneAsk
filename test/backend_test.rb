@@ -130,6 +130,59 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "application/json; charset=utf-8", response.headers["Content-Type"]
   end
 
+  def test_vercel_dynamic_client_link_handler_uses_request_path
+    status, created = json_response(@app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: SOURCE), "127.0.0.1"
+    ))
+    assert_equal 201, status
+
+    handler = OneAsk::VercelHandler.build(app: @app)
+    request = Struct.new(:request_method, :header, :body, :path).new(
+      "GET", {}, nil, "/api/client-links/#{created.fetch('client_token')}"
+    )
+    response = Struct.new(:status, :headers, :body) do
+      def []=(key, value)
+        headers[key] = value
+      end
+    end.new(nil, {}, nil)
+
+    handler.call(request, response)
+    payload = JSON.parse(response.body)
+    assert_equal 200, response.status
+    assert_equal "audience", payload.dig("question", "key")
+  end
+
+  def test_public_brief_creates_a_client_questionnaire_link
+    status, payload = json_response(@app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: SOURCE), "127.0.0.1"
+    ))
+
+    assert_equal 201, status
+    assert_match(/\A[A-Za-z0-9_-]{40,}\z/, payload.fetch("client_token"))
+    assert_match(%r{\Ahttp://localhost:5173/\?client_token=}, payload.fetch("client_url"))
+    client_status, client_view = json_response(request("GET", "/api/client-links/#{payload.fetch('client_token')}"))
+    assert_equal 200, client_status
+    assert_equal "audience", client_view.dig("question", "key")
+  end
+
+  def test_fast_brief_mode_uses_local_rules_and_rejects_unknown_modes
+    status, payload = json_response(@app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: "We need an online store.", mode: "fast"), "127.0.0.1"
+    ))
+    assert_equal 201, status
+    assert_equal "confirmed", payload.dig("brief", "items").find { |item| item["key"] == "purpose" }["status"]
+
+    status, payload = json_response(@app.call(
+      "POST", "/api/public/briefs", {},
+      JSON.generate(source_text: SOURCE, mode: "unlimited"), "127.0.0.2"
+    ))
+    assert_equal 422, status
+    assert_equal "validation_error", payload.dig("error", "code")
+  end
+
   def test_public_brief_creation_extracts_without_admin_credentials
     status, payload = json_response(@app.call(
       "POST", "/api/public/briefs", {},
@@ -521,6 +574,14 @@ class OneAskBackendTest < Minitest::Test
     }))
     assert_equal 422, status
     assert_equal "uncertain_evidence", rejected.dig("error", "code")
+
+    status, approval = json_response(request("POST", "/api/client-links/#{token}/approvals", data: {
+      key: "audience", correction: "Local families interested in custom cakes"
+    }))
+    assert_equal 200, status
+    assert_equal true, approval["corrected"]
+    assert_equal "Local families interested in custom cakes", approval.dig("client_view", "pending_approvals", 0, "value")
+    assert_equal "pages", approval.dig("client_view", "question", "key")
 
     status, approval = json_response(request("POST", "/api/client-links/#{token}/approvals", data: {
       key: "audience", approved: true

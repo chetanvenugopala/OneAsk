@@ -142,7 +142,7 @@ module OneAsk
       segments = route_path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
       if method == "POST" && route_path == "/api/public/briefs"
         enforce_public_brief_limit!(client_ip)
-        return create_brief(parse_json(body))
+        return create_brief(parse_json(body), create_client_link: true)
       end
       if method == "POST" && route_path == "/api/briefs"
         require_admin(headers)
@@ -413,7 +413,7 @@ module OneAsk
       end
     end
 
-    def create_brief(payload)
+    def create_brief(payload, create_client_link: false)
       raw_source = payload["source_text"]
       if raw_source.nil? || (raw_source.is_a?(String) && raw_source.strip.empty?)
         raise ApiError.new(422, "validation_error", "source_text is required.")
@@ -422,7 +422,9 @@ module OneAsk
       source = raw_source.strip
       raise ApiError.new(422, "validation_error", "source_text must be #{MAX_SOURCE_CHARS} characters or fewer.") if source.length > MAX_SOURCE_CHARS
 
-      facts = @extractor.call(source)
+      mode = payload.fetch("mode", "thorough")
+      raise ApiError.new(422, "validation_error", "mode must be fast or thorough.") unless %w[fast thorough].include?(mode)
+      facts = mode == "fast" ? extract_facts_locally(source) : @extractor.call(source)
       facts = [] unless facts.is_a?(Array)
       brief_id = SecureRandom.uuid
       timestamp = now
@@ -444,7 +446,14 @@ module OneAsk
         end
         db.commit
       end
-      response(201, { brief: fetch_brief(brief_id), deliverables: fetch_deliverables(brief_id) })
+      result = { brief: fetch_brief(brief_id), deliverables: fetch_deliverables(brief_id) }
+      if create_client_link
+        _status, _headers, link_json = create_share_link(brief_id)
+        link = JSON.parse(link_json)
+        result[:client_url] = link["client_url"]
+        result[:client_token] = link["token"]
+      end
+      response(201, result)
     end
 
     def validated_fact(source, fact)
@@ -829,17 +838,31 @@ module OneAsk
       id = share_brief(token)
       key = payload["key"].to_s
       approved = payload["approved"]
-      raise ApiError.new(422, "validation_error", "approved must be true or false.") unless approved == true || approved == false
+      correction = payload["correction"]
+      if correction.nil?
+        raise ApiError.new(422, "validation_error", "approved must be true or false.") unless approved == true || approved == false
+      else
+        raise ApiError.new(422, "validation_error", "correction must be a string.") unless correction.is_a?(String)
+        correction = correction.strip
+        raise ApiError.new(422, "validation_error", "correction is required.") if correction.empty?
+        raise ApiError.new(422, "validation_error", "correction must be #{MAX_ANSWER_CHARS} characters or fewer.") if correction.length > MAX_ANSWER_CHARS
+      end
       with_db do |db|
         db.transaction(:immediate)
         row = db.execute("SELECT status FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
         raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
         raise ApiError.new(409, "not_an_assumption", "Only assumptions can be approved through the client link.") unless row["status"] == "assumption"
-        db.execute("UPDATE brief_items SET approved = ? WHERE brief_id = ? AND key = ?", [approved ? 1 : 0, id, key])
+        if correction
+          db.execute("UPDATE brief_items SET value = ?, approved = 0, reviewed = 0 WHERE brief_id = ? AND key = ?",
+                     [correction, id, key])
+        else
+          db.execute("UPDATE brief_items SET approved = ? WHERE brief_id = ? AND key = ?", [approved ? 1 : 0, id, key])
+        end
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
         db.commit
       end
-      response(200, { approved: approved, client_view: client_view(token) })
+      result = correction ? { corrected: true } : { approved: approved }
+      response(200, result.merge(client_view: client_view(token)))
     end
 
     def update_item(id, key, payload)
