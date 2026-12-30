@@ -1,5 +1,3 @@
-
-https://github.com/user-attachments/assets/faab71b7-816b-4f06-996a-38ead77b707d
 <div align="center"> 
 
 <img src="docs/media/oneask-logo.png" alt="OneAsk logo" width="72" height="72" />
@@ -32,19 +30,7 @@ https://github.com/user-attachments/assets/faab71b7-816b-4f06-996a-38ead77b707d
 
 ## Product Preview
 
-<p align="center">
-  <a href="
-
 https://github.com/user-attachments/assets/01567f07-3f23-4a73-b3da-22c95e358cc6
-
-">
-    <img src="docs/media/oneask-ad-thumb.png" alt="OneAsk overview video — click to play oneask-ad.mp4" width="780" />
-  </a>
-</p>
-
-<p align="center">
-  <sub>Click the thumbnail to open the overview video (<a href="docs/media/oneask-ad.mp4"><code>docs/media/oneask-ad.mp4</code></a>).</sub>
-</p>
 
 ---
 
@@ -72,15 +58,7 @@ OneAsk helps freelance developers and small agencies convert unstructured notes 
 3. **Resolve gaps with a client link**
    Share the generated `/?client_token=...` URL (or copy/open an editable follow-up message in WhatsApp). Clients answer the current top blocker sequentially and review flagged assumptions, keeping brief revisions and deliverables aligned.
 
-<p align="center">
-  <a href="docs/media/oneask-demo.mp4">
-    <img src="docs/media/oneask-demo-thumb.png" alt="OneAsk interactive walkthrough — click to play oneask-demo.mp4" width="780" />
-  </a>
-</p>
-
-<p align="center">
-  <sub>Click the thumbnail to open the walkthrough video (<a href="docs/media/oneask-demo.mp4"><code>docs/media/oneask-demo.mp4</code></a>).</sub>
-</p>
+https://github.com/user-attachments/assets/faab71b7-816b-4f06-996a-38ead77b707d
 
 ---
 
