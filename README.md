@@ -33,7 +33,11 @@ https://github.com/user-attachments/assets/faab71b7-816b-4f06-996a-38ead77b707d
 ## Product Preview
 
 <p align="center">
-  <a href="https://github.com/user-attachments/assets/01567f07-3f23-4a73-b3da-22c95e358cc6">
+  <a href="
+
+https://github.com/user-attachments/assets/01567f07-3f23-4a73-b3da-22c95e358cc6
+
+">
     <img src="docs/media/oneask-ad-thumb.png" alt="OneAsk overview video — click to play oneask-ad.mp4" width="780" />
   </a>
 </p>
