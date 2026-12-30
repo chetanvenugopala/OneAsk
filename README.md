@@ -1,24 +1,27 @@
- # OneAsk 
- 
-OneAsk is a client-brief tool for freelance website developers and small agencies. It combines a Vite/React landing page and interactive brief composer with a Ruby/SQLite API for AI-assisted prompt refinement, briefs, client links, answers, approvals, follow-up drafts, deliverables, and PDF export.
+# OneAsk
 
-## Features
+**Turn your client’s rough website request into a source-backed plan—and get the next answer from them.**
 
-- **Example prompts:** Six ready-made requests that load straight into the composer.
-- **Brief creation:** Choose Fast (local rules) or Thorough (configured extractor; local rules when no model key is set), then get a brief and a shareable client questionnaire link.
-- **Client questionnaire:** Clients answer the highest-priority missing question one at a time, provide corrections to assumptions, and approve corrected or existing assumptions.
-- **Workflow continuity:** Brief drafts and acceptance-checklist progress autosave in the current browser. Confirmed requirements with source quotes become checklist items; the API also retains before/after brief revisions for authenticated developer access.
-- **Reusable questions:** Save up to 30 topic-specific questions in the browser and apply them to future client questionnaires without changing the checklist priority.
-- **Share-ready follow-ups:** Edit a warm, professional, or brief message for the highest-priority unanswered question, then copy it or open a prefilled WhatsApp message. Nothing is sent automatically.
-- **AI data minimization:** Detected email, phone, and UPI-like values are masked before extraction/refinement requests when an AI provider is configured; matching values are restored for evidence validation.
-- **UI feature flags ([`src/config/uiFeatures.ts`](src/config/uiFeatures.ts)):** Toggle any added UI feature independently:
-  - `missingInfoChips`: Glass chips (`+ Budget`, `+ Timeline`, `+ Audience`, `+ Goal`) for missing details.
-  - `vaguenessMeter`: Pixel-segmented clarity meter (`Vague` / `Getting there` / `Clear`).
-  - `pixelMorph`: Brief (<1s) mosaic break-apart transition when analysis starts.
-  - `beforeAfterSlider`: Draggable glass divider (mouse, touch, and keyboard) comparing the original prompt with the refined brief.
-  - `reactiveMosaic`: Subtle cursor proximity glow and typing ripple on the WebGL mosaic background (pauses when off-screen or tab is hidden).
-- **Export:** Copy refined Markdown or download it as `.md`.
-- **Accessibility & motion:** Visible focus rings, screen-reader labels on pixel headings, readable contrast over animated backgrounds, and full `prefers-reduced-motion` support.
+OneAsk helps freelance website developers and small agencies turn a rough client request into a source-backed brief, making clear what the client said, what is uncertain, and what still needs an answer.
+
+## Try the demo
+
+1. Pick a website example or paste a real client request; choose Fast or Thorough extraction.
+2. Review confirmed details with exact source quotes, assumptions, missing blockers, and the acceptance checklist.
+3. Share the generated client link. The client sees one prioritized question at a time and can clarify or approve assumptions.
+4. Track the handoff, edit follow-up drafts, then copy or download the brief as Markdown.
+
+## What makes OneAsk useful
+
+- **Evidence before confidence:** Brief items are labeled `confirmed`, `assumption`, or `missing`; a confirmed fact must match client-provided text.
+- **A focused client flow:** The share link presents one highest-priority missing question at a time, then collects assumption corrections and approvals.
+- **A practical handoff:** The developer can track acceptance criteria and deliverables, reuse topic-specific questions, and prepare follow-ups without auto-sending them.
+- **Privacy-aware extraction:** Detected contact and payment identifiers are masked before configured AI requests and restored for evidence checks.
+- **Accessible, polished interaction:** Keyboard focus, screen-reader labels, and reduced-motion preferences are supported.
+
+The browser demo provides brief creation and the client questionnaire. Developer-only API routes also support review, revisions, and PDF export. Fast extraction uses local rules; Thorough extraction uses the configured provider when available and falls back to local rules when no key is set. AI prompt refinement requires an API key.
+
+See the [backend/frontend handoff](docs/backend-frontend-handoff.md) for the API contract, data model, and deployment limitations.
 
 ## Get started
 

@@ -198,6 +198,8 @@ export interface MosaicPromptTemplateProps {
   brand?: string
   /** The hero headline, one entry per line, drawn in the pixel face. */
   headline?: string[]
+  /** Placeholder shown while the composer is focused. */
+  composerPlaceholder?: string
   /** Example prompts the placeholder types out, one after another. */
   prompts?: string[]
   platforms?: MosaicPlatform[]
@@ -635,6 +637,7 @@ const BUILD_STEPS = ["Reading the client request", "Extracting confirmed details
 export default function MosaicPromptTemplate({
   brand = "Frameloom",
   headline = ["Describe an app", "We'll build it"],
+  composerPlaceholder = "Describe your app in a sentence or two...",
   prompts = DEFAULT_PROMPTS,
   platforms = DEFAULT_PLATFORMS,
   models = DEFAULT_MODELS,
@@ -1989,7 +1992,7 @@ export default function MosaicPromptTemplate({
               data-nudge={nudge ? "true" : "false"}
               onSubmit={submit}
               onPointerMove={sheen}
-              aria-label="Describe your app"
+              aria-label="Describe your project"
             >
               <span className="mpt-sheen" aria-hidden="true" />
               {UI_FEATURES.pixelMorph && morphing && (
@@ -2042,7 +2045,7 @@ export default function MosaicPromptTemplate({
                     />
                     {empty && (
                       <span className="mpt-ph" aria-hidden="true">
-                        {focused ? "Describe your app in a sentence or two..." : typed}
+                        {focused ? composerPlaceholder : typed}
                         {!focused && <i className="mpt-caret" />}
                       </span>
                     )}
@@ -2061,89 +2064,93 @@ export default function MosaicPromptTemplate({
                     </ul>
                   )}
                   <div className="mpt-tools mpt-enter">
-                    <div className="mpt-chips" role="radiogroup" aria-label="What are you building?">
-                      {platforms.map((p, i) => (
-                        <button
-                          key={p.label}
-                          type="button"
-                          role="radio"
-                          aria-checked={platform === i}
-                          className="mpt-chip"
-                          onClick={() => setPlatform(i)}
-                        >
-                          <PixelIcon name={p.icon} />
-                          <span>{p.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <div className="mpt-right">
-                      <div className="mpt-model-wrap">
-                        <button
-                          ref={modelBtnRef}
-                          type="button"
-                          className="mpt-model"
-                          aria-haspopup="menu"
-                          aria-expanded={menuOpen}
-                          aria-controls={ids.menu}
-                          onClick={() => setMenuOpen((o) => !o)}
-                        >
-                          <PixelIcon name="bolt" />
-                          <span>{models[model]}</span>
-                          <svg className="mpt-chev" viewBox="0 0 10 6" aria-hidden="true">
-                            <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                          </svg>
-                        </button>
-                        {menuOpen && (
-                          <div ref={menuRef} id={ids.menu} className="mpt-menu" role="menu" aria-label="Model" onKeyDown={menuKeys}>
-                            {models.map((m, i) => (
-                              <button
-                                key={m}
-                                type="button"
-                                role="menuitemradio"
-                                aria-checked={model === i}
-                                className="mpt-menu-item"
-                                onClick={() => {
-                                  setModel(i)
-                                  setMenuOpen(false)
-                                  modelBtnRef.current?.focus()
-                                }}
-                              >
-                                <span>{m}</span>
-                                <small>{i === 0 ? "Fastest drafts" : i === models.length - 1 ? "Most careful" : "Balanced"}</small>
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                    {platforms.length > 0 && (
+                      <div className="mpt-chips" role="radiogroup" aria-label="What are you building?">
+                        {platforms.map((p, i) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            role="radio"
+                            aria-checked={platform === i}
+                            className="mpt-chip"
+                            onClick={() => setPlatform(i)}
+                          >
+                            <PixelIcon name={p.icon} />
+                            <span>{p.label}</span>
+                          </button>
+                        ))}
                       </div>
-                      {attachmentsEnabled && (
-                        <button type="button" className="mpt-attach" aria-label="Attach a sketch or screenshot" onClick={() => fileRef.current?.click()}>
-                        <svg viewBox="0 0 20 20" aria-hidden="true">
-                          <path
-                            d="M13.5 6.5l-5.8 5.8a1.6 1.6 0 002.3 2.3l6-6a3.2 3.2 0 00-4.5-4.5l-6.2 6.2a4.8 4.8 0 006.8 6.8l5.3-5.3"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.5"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                        </button>
+                    )}
+                    <div className="mpt-right">
+                      {models.length > 0 && (
+                        <div className="mpt-model-wrap">
+                          <button
+                            ref={modelBtnRef}
+                            type="button"
+                            className="mpt-model"
+                            aria-haspopup="menu"
+                            aria-expanded={menuOpen}
+                            aria-controls={ids.menu}
+                            onClick={() => setMenuOpen((o) => !o)}
+                          >
+                            <PixelIcon name="bolt" />
+                            <span>{models[model]}</span>
+                            <svg className="mpt-chev" viewBox="0 0 10 6" aria-hidden="true">
+                              <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          {menuOpen && (
+                            <div ref={menuRef} id={ids.menu} className="mpt-menu" role="menu" aria-label="Model" onKeyDown={menuKeys}>
+                              {models.map((m, i) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  role="menuitemradio"
+                                  aria-checked={model === i}
+                                  className="mpt-menu-item"
+                                  onClick={() => {
+                                    setModel(i)
+                                    setMenuOpen(false)
+                                    modelBtnRef.current?.focus()
+                                  }}
+                                >
+                                  <span>{m}</span>
+                                  <small>{i === 0 ? "Fastest drafts" : i === models.length - 1 ? "Most careful" : "Balanced"}</small>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       )}
                       {attachmentsEnabled && (
-                        <input
-                          ref={fileRef}
-                          type="file"
-                          multiple
-                          accept="image/*,.pdf,.fig,.sketch"
-                          aria-label="Attach a sketch or screenshot"
-                          className="mpt-sr"
-                          tabIndex={-1}
-                          onChange={(e) => {
-                            const list = Array.from(e.target.files || []).map((f) => f.name)
-                            if (list.length) setFiles((fs) => fs.concat(list).slice(0, 4))
-                            e.target.value = ""
-                          }}
-                        />
+                        <>
+                          <button type="button" className="mpt-attach" aria-label="Attach a sketch or screenshot" onClick={() => fileRef.current?.click()}>
+                            <svg viewBox="0 0 20 20" aria-hidden="true">
+                              <path
+                                d="M13.5 6.5l-5.8 5.8a1.6 1.6 0 002.3 2.3l6-6a3.2 3.2 0 00-4.5-4.5l-6.2 6.2a4.8 4.8 0 006.8 6.8l5.3-5.3"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.5"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            </svg>
+                          </button>
+                          <input
+                            ref={fileRef}
+                            type="file"
+                            multiple
+                            accept="image/*,.pdf,.fig,.sketch"
+                            aria-label="Attach a sketch or screenshot"
+                            className="mpt-sr"
+                            tabIndex={-1}
+                            onChange={(e) => {
+                              const list = Array.from(e.target.files || []).map((f) => f.name)
+                              if (list.length) setFiles((fs) => fs.concat(list).slice(0, 4))
+                              e.target.value = ""
+                            }}
+                          />
+                        </>
                       )}
                       <button type="submit" className="mpt-send" aria-label="Extract brief" data-ready={empty ? "false" : "true"}>
                         <PixelIcon name="arrow" />

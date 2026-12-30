@@ -85,26 +85,27 @@ export default function Demo() {
       platforms={[]}
       attachmentsEnabled={false}
       brand="OneAsk"
-      headline={["Turn vague asks", "into clear briefs"]}
+      headline={["Messy client ask.", "Clear next steps."]}
+      composerPlaceholder="Paste the client’s website request..."
       prompts={[
         "Need a website for my bakery, should look good, need it soon...",
         "We need a booking site for our yoga studio, but are not sure what pages...",
-        "Can you make a simple site for our new service and help us figure out the details...",
-        "I need a mobile app for dog grooming appointments, reminders, and online deposits.",
-        "Help me build a membership site for a neighborhood art club with events and member profiles.",
+        "Can you make a simple website for our new service and help us figure out the details...",
+        "I need a website for dog grooming appointments, reminders, and online deposits.",
+        "Help me build a membership website for a neighborhood art club with events and member profiles.",
         "We need a home-repair booking site with service areas, quote requests, and a way to track jobs.",
       ]}
       models={["Fast extract", "Thorough brief"]}
       features={[
-        { icon: "spark", title: "Paste the real ask", body: "Start with the client’s words, however vague. OneAsk turns the raw request into a working brief." },
-        { icon: "eye", title: "Facts stay separate", body: "Confirmed, Assumption and Missing keep facts and guesses separate. ‘Not sure’ becomes an assumption for client approval." },
-        { icon: "bars", title: "See what is blocked", body: "Get a deliverables checklist and questions ranked by the work they unblock: design, build, then later." },
-        { icon: "chat", title: "Ask one at a time", body: "Send a private client link that keeps the conversation focused instead of dropping a long questionnaire." },
-        { icon: "code", title: "Quote the client", body: "Confirmed items retain an exact client quote; assumptions stay clearly marked for review." },
-        { icon: "rocket", title: "Review and approve", body: "Draft follow-ups, review the answers, and get a brief the developer and client can approve together." },
+        { icon: "spark", title: "Start with the real ask", body: "Paste the client’s words as they sent them. No polished prompt or intake template required." },
+        { icon: "eye", title: "Keep evidence in view", body: "Confirmed details retain an exact client quote. Uncertain details stay labeled as assumptions." },
+        { icon: "bars", title: "See what is still missing", body: "A website checklist surfaces open details instead of hiding gaps in a confident-sounding summary." },
+        { icon: "chat", title: "Get one useful answer", body: "Share a client link that asks the highest-priority question first and lets clients clarify or approve assumptions." },
+        { icon: "code", title: "Turn the brief into a handoff", body: "Track acceptance criteria and deliverables, then copy or download a Markdown brief." },
+        { icon: "rocket", title: "Follow up without losing control", body: "Edit a ready-to-send message for the next blocker. OneAsk never sends it automatically." },
       ]}
       featuresTitle="Clarity before build"
-      featuresLede="OneAsk helps freelance developers and small agencies replace guesswork with a shared, reviewable brief."
+      featuresLede="OneAsk turns a rough website request into a source-backed brief, making clear what was said, what is uncertain, and what still needs an answer."
       plans={[
         {
           name: "Portfolio website",
@@ -120,9 +121,9 @@ export default function Demo() {
           cta: "Try this prompt",
         },
         {
-          name: "App redesign",
-          badge: "Product team",
-          blurb: "Our app feels outdated and users keep dropping off during signup. We want a redesign, but we can't break anything for existing users. What would you need from us?",
+          name: "Restaurant website",
+          badge: "Local business",
+          blurb: "We need a restaurant website with the menu, opening hours, location, and a way to request a table. We want it ready before summer.",
           cta: "Try this prompt",
         },
         {
@@ -132,15 +133,15 @@ export default function Demo() {
           cta: "Try this prompt",
         },
         {
-          name: "Marketing campaign",
-          badge: "Marketing",
-          blurb: "We're launching a new skincare product and want people talking about it on social media. We have a small budget and no idea where to start.",
+          name: "Nonprofit website",
+          badge: "Community",
+          blurb: "Our neighborhood nonprofit needs a website that explains our programs, shares upcoming events, and makes it easy to contact us or volunteer.",
           cta: "Try this prompt",
         },
         {
-          name: "Internal dashboard",
-          badge: "Operations",
-          blurb: "Our team tracks orders in spreadsheets and it's getting messy. We need one place to see what's pending, delayed or done. What can you build?",
+          name: "Home services website",
+          badge: "Small business",
+          blurb: "We repair homes across three towns and need a website with our service areas, a quote request form, and examples of recent work.",
           cta: "Try this prompt",
         },
       ]}
