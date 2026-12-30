@@ -1914,8 +1914,20 @@ export default function MosaicPromptTemplate({
                       <div className="mpt-result mpt-enter" aria-label="Extracted brief">
                         {brief.items.map((item) => (
                           <article className="mpt-result-item" key={item.key}>
+                            {item.status === "assumption" ? (
+                              <span className="mpt-result-status" data-status="assumption">
+                                <span aria-hidden="true">△</span> Assumption
+                              </span>
+                            ) : item.status === "confirmed" && item.evidence_quote?.trim() ? (
+                              <span className="mpt-result-status" data-status="confirmed">
+                                <span aria-hidden="true">✓</span> Confirmed
+                              </span>
+                            ) : (
+                              <span className="mpt-result-status" data-status="unverified">
+                                <span aria-hidden="true">✕</span> {item.status === "missing" ? "Missing" : "Unverified"}
+                              </span>
+                            )}
                             <div className="mpt-result-label">
-                              <span className="mpt-result-status" data-status={item.status}>{item.status}</span>
                               <strong>{item.label}</strong>
                             </div>
                             <p>{item.value || item.question}</p>
@@ -2328,9 +2340,9 @@ const MPT_CSS = `
 .mpt-result-item:last-child{border-bottom:0}
 .mpt-result-label{display:flex;align-items:center;gap:8px}
 .mpt-result-label strong{font-size:12px;color:#f2f2f5}
-.mpt-result-status{font-size:9px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:#b1e6ff}
-.mpt-result-status[data-status="assumption"]{color:#ffd28a}
-.mpt-result-status[data-status="missing"]{color:#c3c3cc}
+.mpt-result-status{display:inline-flex;align-items:center;gap:4px;margin-bottom:3px;font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#79e2a8}
+.mpt-result-status[data-status="assumption"]{color:#ffd166}
+.mpt-result-status[data-status="unverified"]{color:#ff8585}
 .mpt-result-item p{margin-top:4px;font-size:12px;line-height:1.45;color:#d4d4da}
 .mpt-result-item blockquote{margin-top:3px;font-size:10px;line-height:1.4;color:#8f9098}
 .mpt-result-link{width:100%;overflow-wrap:anywhere;font-size:12px;color:#c5c6cf}
