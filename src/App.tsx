@@ -2,6 +2,7 @@
 
 import MosaicPromptTemplate, { type MosaicBrief, type MosaicBriefItem, type MosaicDeliverable, type MosaicSubmit } from "@/components/ui/mosaic-prompt-template"
 import ClientQuestionnaire from "@/components/ClientQuestionnaire"
+import { clientQuestionnaireUrl } from "@/lib/clientQuestionnaireUrl"
 
 const API_BASE_URL = (import.meta.env.VITE_ONEASK_API_URL || "").replace(/\/+$/, "")
 
@@ -68,10 +69,10 @@ async function extractBrief({ prompt, model, signal, questionOverrides }: Mosaic
   if (!isBrief(brief) || !Array.isArray(deliverables) || !deliverables.every(isDeliverable)) {
     throw new Error("OneAsk returned an incomplete brief. Please try again.")
   }
-  const localClientUrl = clientToken
-    ? `${window.location.origin}/?client_token=${encodeURIComponent(clientToken)}`
+  const sameOriginClientUrl = clientToken
+    ? clientQuestionnaireUrl(window.location.origin, clientToken)
     : undefined
-  return { ...brief, deliverables, client_url: clientUrl || localClientUrl }
+  return { ...brief, deliverables, client_url: sameOriginClientUrl || clientUrl || undefined }
 }
 
 export default function Demo() {
