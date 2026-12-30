@@ -1,5 +1,5 @@
- # OneAsk
-
+ # OneAsk 
+ 
 OneAsk is a client-brief tool for freelance website developers and small agencies. It combines a Vite/React landing page and interactive brief composer with a Ruby/SQLite API for AI-assisted prompt refinement, briefs, client links, answers, approvals, follow-up drafts, deliverables, and PDF export.
 
 ## Features
