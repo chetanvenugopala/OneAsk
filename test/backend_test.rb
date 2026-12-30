@@ -211,6 +211,21 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "validation_error", payload.dig("error", "code")
   end
 
+  def test_brief_creation_rejects_non_string_source
+    status, payload = json_response(request("POST", "/api/briefs", data: { source_text: { text: SOURCE } }))
+
+    assert_equal 422, status
+    assert_equal "validation_error", payload.dig("error", "code")
+    assert_equal "source_text must be a string.", payload.dig("error", "message")
+  end
+
+  def test_brief_creation_reports_missing_source
+    status, payload = json_response(request("POST", "/api/briefs", data: {}))
+
+    assert_equal 422, status
+    assert_equal "source_text is required.", payload.dig("error", "message")
+  end
+
   def test_database_file_is_owner_only
     assert_equal 0o600, File.stat(@db_path).mode & 0o777
   end
@@ -246,6 +261,27 @@ class OneAskBackendTest < Minitest::Test
     assert_equal 201, status
     purpose = payload.dig("brief", "items").find { |item| item["key"] == "purpose" }
     assert_equal "missing", purpose["status"]
+    assert_nil purpose["evidence_quote"]
+  end
+
+  def test_invalid_extraction_field_types_leave_item_missing
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "malformed-fact.sqlite3"),
+      admin_token: ADMIN,
+      extractor: ->(_source) {
+        [{ "key" => "purpose", "value" => { "unexpected" => "object" }, "quote" => SOURCE, "status" => "confirmed" }]
+      }
+    )
+
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: SOURCE)
+    ))
+
+    assert_equal 201, status
+    purpose = payload.dig("brief", "items").find { |item| item["key"] == "purpose" }
+    assert_equal "missing", purpose["status"]
+    assert_nil purpose["value"]
     assert_nil purpose["evidence_quote"]
   end
 
@@ -396,6 +432,45 @@ class OneAskBackendTest < Minitest::Test
     thread&.join
   end
 
+  def test_invalid_extraction_json_fails_without_creating_a_brief
+    server = WEBrick::HTTPServer.new(
+      BindAddress: "127.0.0.1",
+      Port: 0,
+      AccessLog: [],
+      Logger: WEBrick::Log.new(File::NULL, WEBrick::Log::FATAL)
+    )
+    server.mount_proc("/v1/chat/completions") do |_request, response|
+      response["Content-Type"] = "application/json"
+      response.body = JSON.generate(choices: [{ message: { content: "not-json" } }])
+    end
+    thread = Thread.new { server.start }
+    sleep 0.05
+    port = server.listeners.first.addr[1]
+    previous = {
+      "OPENAI_API_KEY" => ENV["OPENAI_API_KEY"],
+      "OPENAI_BASE_URL" => ENV["OPENAI_BASE_URL"],
+      "OPENAI_MODEL" => ENV["OPENAI_MODEL"]
+    }
+    ENV["OPENAI_API_KEY"] = "test-provider-key"
+    ENV["OPENAI_BASE_URL"] = "http://127.0.0.1:#{port}/v1"
+    app = OneAsk::App.new(db_path: File.join(@directory, "invalid-extraction.sqlite3"), admin_token: ADMIN)
+
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: SOURCE)
+    ))
+    db = SQLite3::Database.new(File.join(@directory, "invalid-extraction.sqlite3"))
+
+    assert_equal 502, status
+    assert_equal "extraction_failed", payload.dig("error", "code")
+    assert_equal 0, db.get_first_value("SELECT COUNT(*) FROM briefs")
+  ensure
+    db&.close
+    previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+    server&.shutdown
+    thread&.join
+  end
+
   def test_configured_remote_http_extraction_endpoint_is_rejected
     previous = {
       "OPENAI_API_KEY" => ENV["OPENAI_API_KEY"],
@@ -469,6 +544,54 @@ class OneAskBackendTest < Minitest::Test
     }))
     assert_equal 409, status
     assert_equal "not_current_question", payload.dig("error", "code")
+  end
+
+  def test_client_answer_rejects_non_string_values
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience", answer: { answer: "Local families" }
+    }))
+
+    assert_equal 422, status
+    assert_equal "validation_error", payload.dig("error", "code")
+    assert_equal "answer must be a string.", payload.dig("error", "message")
+  end
+
+  def test_client_answer_reports_missing_answer
+    brief = create_brief
+    token = create_share_token(brief["id"])
+    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience"
+    }))
+
+    assert_equal 422, status
+    assert_equal "answer is required.", payload.dig("error", "message")
+  end
+
+  def test_client_link_routes_share_the_public_rate_limit
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "rate-limited-client.sqlite3"),
+      admin_token: ADMIN,
+      extractor: ->(_source) { [] },
+      rate_limiter: OneAsk::RateLimiter.new(max_requests: 1, window_seconds: 60)
+    )
+    headers = { "Authorization" => "Bearer #{ADMIN}" }
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", headers, JSON.generate(source_text: SOURCE)
+    ))
+    assert_equal 201, status
+    brief_id = payload.dig("brief", "id")
+    _, link = json_response(app.call("POST", "/api/briefs/#{brief_id}/share-link", headers))
+    token = link.fetch("token")
+
+    assert_equal 200, app.call("GET", "/api/client-links/#{token}", {}, nil, "198.51.100.40")[0]
+    limited_status, limited_headers, limited_body =
+      app.call("GET", "/api/client-links/#{token}", {}, nil, "198.51.100.40")
+
+    assert_equal 429, limited_status
+    assert_operator limited_headers["Retry-After"].to_i, :>=, 1
+    assert_equal "rate_limited", JSON.parse(limited_body).dig("error", "code")
   end
 
   def test_no_reply_sweeper_creates_one_draft_for_the_overdue_current_question
@@ -655,5 +778,23 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "ai_not_configured", payload.dig("error", "code")
   ensure
     previous_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_key
+  end
+
+  def test_refine_rejects_plain_http_for_non_loopback_ai_hosts
+    previous = {
+      "OPENAI_API_KEY" => ENV["OPENAI_API_KEY"],
+      "OPENAI_BASE_URL" => ENV["OPENAI_BASE_URL"]
+    }
+    ENV["OPENAI_API_KEY"] = "test-provider-key"
+    ENV["OPENAI_BASE_URL"] = "http://example.test/v1"
+    app = OneAsk::App.new(db_path: File.join(@directory, "refine-insecure-url.sqlite3"), admin_token: ADMIN)
+
+    status, payload = json_response(app.call("POST", "/api/refine", {}, JSON.generate(prompt: SOURCE), "10.0.0.3"))
+
+    assert_equal 503, status
+    assert_equal "ai_configuration_error", payload.dig("error", "code")
+    assert_match(/HTTPS/, payload.dig("error", "message"))
+  ensure
+    previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
   end
 end

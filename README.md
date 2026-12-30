@@ -16,7 +16,7 @@ OneAsk is a client-brief tool for freelance website developers and small agencie
 
 ## Get started
 
-Requirements: **Node.js 20+** (`npm`), plus **Ruby with Bundler** if running the backend API.
+Requirements: **Node.js 20+** (`npm`), plus **Ruby 3+ with Bundler** if running the backend API.
 
 ```sh
 npm ci  
@@ -57,8 +57,10 @@ The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API 
 | `OPENAI_BASE_URL` | No | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
 | `OPENAI_MODEL` | No | `gpt-4o-mini` | Model used for refinement and extraction. |
 | `ONEASK_REFINE_TIMEOUT_SECONDS` | No | `25` | Read timeout for `/api/refine` upstream AI calls. |
-| `ONEASK_RATE_LIMIT_MAX` | No | `20` | Max `/api/refine` requests per IP per window. |
-| `ONEASK_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window duration in seconds for `/api/refine`. |
+| `ONEASK_RATE_LIMIT_MAX` | No | `20` | Max `/api/refine` and public client-link requests per IP per window. |
+| `ONEASK_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window duration for those public API requests. |
+| `ONEASK_RATE_LIMIT_MAX_CLIENTS` | No | `10000` | Maximum in-memory client buckets used by the public API rate limiter. |
+| `ONEASK_RATE_LIMIT_CLEANUP_SECONDS` | No | `30` | Interval for pruning expired limiter buckets. |
 | `ONEASK_DB_PATH` | No | `backend/data/oneask.sqlite3` | SQLite database file path. |
 | `ONEASK_PUBLIC_APP_URL` | No | Empty | Public frontend base URL for client share links. |
 | `ONEASK_ALLOWED_ORIGIN` | No | `http://localhost:5173` | Allowed CORS origin (`127.0.0.1` and ports `5173`/`5174` allowed locally). |
@@ -95,3 +97,5 @@ npm run test:backend
 ```
 
 See [docs/backend-frontend-handoff.md](docs/backend-frontend-handoff.md) for the full brief/client-link API contract, data model, and production-hardening notes.
+
+The Vercel function adapter currently stores SQLite under `/tmp`, which is ephemeral and not shared across instances. Treat that deployment as a demo only; use a durable managed database and distributed rate limiting before relying on hosted brief storage.

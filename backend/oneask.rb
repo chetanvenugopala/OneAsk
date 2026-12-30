@@ -134,11 +134,8 @@ module OneAsk
       return response(204, nil) if method == "OPTIONS"
 
       if method == "POST" && route_path == "/api/refine"
-        allowed, retry_after = @rate_limiter.allow?(client_ip.to_s)
-        unless allowed
-          return response(429, { error: { code: "rate_limited", message: "Too many requests. Please wait #{retry_after}s and try again." } },
-                          { "Retry-After" => retry_after.to_s })
-        end
+        limited = rate_limit_response(client_ip)
+        return limited if limited
         return refine_brief(parse_json(body))
       end
 
@@ -183,6 +180,11 @@ module OneAsk
       end
 
       if segments[0, 2] == ["api", "client-links"] && segments.length >= 3
+        if (segments.length == 3 && method == "GET") ||
+           (segments.length == 4 && %w[answers approvals].include?(segments[3]) && method == "POST")
+          limited = rate_limit_response(client_ip)
+          return limited if limited
+        end
         token = segments[2]
         if segments.length == 3 && method == "GET"
           return response(200, client_view(token))
@@ -245,6 +247,14 @@ module OneAsk
 
     def response(status, data, headers = {})
       [status, headers.merge("Content-Type" => "application/json; charset=utf-8"), data.nil? ? "" : JSON.generate(data)]
+    end
+
+    def rate_limit_response(client_ip)
+      allowed, retry_after = @rate_limiter.allow?(client_ip.to_s)
+      return nil if allowed
+
+      response(429, { error: { code: "rate_limited", message: "Too many requests. Please wait #{retry_after}s and try again." } },
+               { "Retry-After" => retry_after.to_s })
     end
 
     def parse_json(body)
@@ -404,8 +414,12 @@ module OneAsk
     end
 
     def create_brief(payload)
-      source = payload["source_text"].to_s.strip
-      raise ApiError.new(422, "validation_error", "source_text is required.") if source.empty?
+      raw_source = payload["source_text"]
+      if raw_source.nil? || (raw_source.is_a?(String) && raw_source.strip.empty?)
+        raise ApiError.new(422, "validation_error", "source_text is required.")
+      end
+      raise ApiError.new(422, "validation_error", "source_text must be a string.") unless raw_source.is_a?(String)
+      source = raw_source.strip
       raise ApiError.new(422, "validation_error", "source_text must be #{MAX_SOURCE_CHARS} characters or fewer.") if source.length > MAX_SOURCE_CHARS
 
       facts = @extractor.call(source)
@@ -437,10 +451,13 @@ module OneAsk
       return ["missing", nil, nil] unless fact
       key = fact["key"].to_s
       return ["missing", nil, nil] unless checklist_item(key)
-      value = fact["value"].to_s.strip
-      quote = fact["quote"].to_s
+      return ["missing", nil, nil] unless fact["value"].is_a?(String) && fact["quote"].is_a?(String)
+      status_hint = fact["status"].to_s.downcase
+      return ["missing", nil, nil] unless %w[confirmed assumption].include?(status_hint)
+      value = fact["value"].strip
+      quote = fact["quote"]
       return ["missing", nil, nil] if value.empty? || quote.empty? || !source.include?(quote)
-      status = if fact["status"].to_s.downcase == "assumption" || uncertain_language?(quote)
+      status = if status_hint == "assumption" || uncertain_language?(quote)
                  "assumption"
                else
                  "confirmed"
@@ -478,8 +495,9 @@ module OneAsk
         raise ApiError.new(502, "extraction_failed", "The configured extraction service rejected the brief.")
       end
       parsed = JSON.parse(result.body)
-      content = parsed.dig("choices", 0, "message", "content")
-      facts = JSON.parse(content.to_s)["facts"]
+      content = parsed.dig("choices", 0, "message", "content") if parsed.is_a?(Hash)
+      extracted = JSON.parse(content.to_s)
+      facts = extracted["facts"] if extracted.is_a?(Hash)
       raise ApiError.new(502, "extraction_failed", "The extraction service returned an invalid response.") unless facts.is_a?(Array)
       facts
     rescue Net::OpenTimeout, Net::ReadTimeout, Net::HTTPError, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError => e
@@ -488,7 +506,7 @@ module OneAsk
     rescue URI::InvalidURIError
       raise ApiError.new(503, "extraction_configuration_error", "OPENAI_BASE_URL must be a valid HTTP(S) URL.")
     rescue JSON::ParserError
-      response(502, { error: { code: "extraction_failed", message: "The extraction service returned invalid JSON." } })
+      raise ApiError.new(502, "extraction_failed", "The extraction service returned invalid JSON.")
     end
 
     def refine_brief(payload)
@@ -515,6 +533,9 @@ module OneAsk
       uri = URI("#{base}/chat/completions")
       unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
         raise ApiError.new(503, "ai_configuration_error", "OPENAI_BASE_URL must be an HTTP(S) URL with a host.")
+      end
+      unless uri.scheme == "https" || loopback_host?(uri.host)
+        raise ApiError.new(503, "ai_configuration_error", "OPENAI_BASE_URL must use HTTPS unless it points to a loopback host.")
       end
 
       read_timeout = Float(ENV.fetch("ONEASK_REFINE_TIMEOUT_SECONDS", "25"))
@@ -543,7 +564,7 @@ module OneAsk
         raise ApiError.new(502, "refinement_failed", "The configured AI service rejected the request.")
       end
       parsed = JSON.parse(result.body)
-      content = parsed.dig("choices", 0, "message", "content")
+      content = parsed.dig("choices", 0, "message", "content") if parsed.is_a?(Hash)
       JSON.parse(content.to_s)
     rescue Net::OpenTimeout, Net::ReadTimeout
       raise ApiError.new(504, "refinement_timeout", "The AI refinement request timed out. Please try again.")
@@ -767,8 +788,17 @@ module OneAsk
     end
 
     def submit_client_answer(token, payload)
-      answer = payload["answer"].to_s.strip
-      key = payload["key"].to_s
+      raw_answer = payload["answer"]
+      key = payload["key"]
+      if raw_answer.nil? || (raw_answer.is_a?(String) && raw_answer.strip.empty?)
+        raise ApiError.new(422, "validation_error", "answer is required.")
+      end
+      raise ApiError.new(422, "validation_error", "answer must be a string.") unless raw_answer.is_a?(String)
+      if key.nil? || (key.is_a?(String) && key.empty?)
+        raise ApiError.new(422, "validation_error", "key is required.")
+      end
+      raise ApiError.new(422, "validation_error", "key must be a string.") unless key.is_a?(String)
+      answer = raw_answer.strip
       raise ApiError.new(422, "validation_error", "answer is required.") if answer.empty?
       raise ApiError.new(422, "validation_error", "answer must be #{MAX_ANSWER_CHARS} characters or fewer.") if answer.length > MAX_ANSWER_CHARS
       not_sure = uncertain_language?(answer)

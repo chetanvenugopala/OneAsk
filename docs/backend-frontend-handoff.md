@@ -2,13 +2,13 @@
 
 ## What is implemented
 
-This checkout has a Ruby HTTP API backed by SQLite, alongside the Vite/React marketing demo. API implementation is in `backend/oneask.rb` and the WEBrick process entry point is `backend/server.rb`. The frontend still renders the demo in `src/App.tsx`; its optional `onSubmit` callback is not connected to the API. Vite proxies `/api` to the local backend during development.
+This checkout has a Ruby HTTP API backed by SQLite and a Vite/React composer. API implementation is in `backend/oneask.rb`; `backend/server.rb` starts the local WEBrick service, while `backend/vercel_handler.rb` adapts serverless requests. The composer calls `/api/refine`, and Vite proxies `/api` to the local backend during development. The full developer dashboard and public client-question/approval screens are not implemented.
 
 The backend provides persistent briefs, fixed checklist questions ordered by blocker rank, quote validation, hashed/revocable client-link tokens, sequential client answers, assumption approvals, per-item developer review and final brief approval, a deliverables checklist, timed no-reply follow-up drafts, and text-based PDF export after approval.
 
 ## Run locally
 
-Install the JavaScript and Ruby dependencies:
+Install the JavaScript and Ruby dependencies (Node.js 20+ and Ruby 3+):
 
 ```sh
 npm ci
@@ -39,6 +39,11 @@ The API defaults to `http://127.0.0.1:8000`; SQLite data is stored at `backend/d
 | `ONEASK_DB_PATH` | `backend/data/oneask.sqlite3` | SQLite database file. |
 | `ONEASK_PUBLIC_APP_URL` | Empty | Frontend URL used to construct `client_url` when a link is created. |
 | `ONEASK_ALLOWED_ORIGIN` | `http://localhost:5173` | Allowed CORS origin. `http://127.0.0.1:5173` is also allowed for local development. |
+| `ONEASK_REFINE_TIMEOUT_SECONDS` | `25` | Upstream read timeout for AI refinement. |
+| `ONEASK_RATE_LIMIT_MAX` | `20` | Requests allowed per client address for `/api/refine` and public client-link routes per window. |
+| `ONEASK_RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window duration for those public API routes. |
+| `ONEASK_RATE_LIMIT_MAX_CLIENTS` | `10000` | Maximum in-memory client buckets for the public API limiter. |
+| `ONEASK_RATE_LIMIT_CLEANUP_SECONDS` | `30` | Interval for pruning expired limiter buckets. |
 | `ONEASK_FOLLOW_UP_AFTER_HOURS` | `72` | Delay from when the current question is first served by its client link before one follow-up draft is created. Must be positive. |
 | `ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS` | `60` | Background check interval for overdue questions. Must be positive. |
 | `HOST` | `127.0.0.1` | Backend bind interface. |
@@ -47,24 +52,25 @@ The API defaults to `http://127.0.0.1:8000`; SQLite data is stored at `backend/d
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible API base URL. |
 | `OPENAI_MODEL` | `gpt-4o-mini` | Model used for structured extraction. |
 
-Without `OPENAI_API_KEY`, built-in rules extract common, explicitly stated details across the fixed checklist. Each extracted item uses its complete source sentence as evidence; unmatched fields remain `missing`, and statements containing explicit uncertainty become unapproved `assumption` items. This conservative local extraction covers common purpose, audience, pages, features, content, branding, domain/hosting, timeline, integrations, budget, and maintenance signals, but is not a general-purpose language model. With a provider configured, the backend sends the source message for structured extraction and independently rejects any `confirmed` item whose quote is not an exact substring of the original source. Provider failure returns an error and does not create a partial brief.
+Without `OPENAI_API_KEY`, built-in rules extract common, explicitly stated details across the fixed checklist. Each extracted item uses its complete source sentence as evidence; unmatched fields remain `missing`, and statements containing explicit uncertainty or negation become unapproved `assumption` items. This conservative local extraction covers common purpose, audience, pages, features, content, branding, domain/hosting, timeline, integrations, budget, and maintenance signals, but is not a general-purpose language model. With a provider configured, the backend sends the source message for structured extraction and independently rejects any `confirmed` item whose quote is not an exact substring of the original source. Provider failure returns an error and does not create a partial brief. AI-provider URLs must use HTTPS except for loopback URLs used during local development.
 
 ## Authentication and link behavior
 
 - Every `/api/briefs...` route requires `Authorization: Bearer <ONEASK_ADMIN_TOKEN>`. `GET /api/health` is public.
 - There are no user accounts, roles, or per-brief ownership records. The configured admin token is shared by all developer clients and is suitable only for a trusted local/self-hosted setup.
-- A client link is an unguessable random token; only its SHA-256 hash is stored. The raw token is returned once by link creation. A link remains active until revoked; expiry and rate limiting are not implemented.
+- A client link is an unguessable random token; only its SHA-256 hash is stored. The raw token is returned once by link creation. A link remains active until revoked; expiry is not implemented.
+- `POST /api/public/briefs` is limited to five submissions per IP per 15 minutes in process memory. `/api/refine` and client-link routes use the configured per-IP sliding window, also in process memory. Limits are not shared across serverless instances and are not a distributed production limiter.
 - Client-link routes expose the current highest-ranked missing question and pending assumption approvals, not the original source text or the full developer brief. Clients do not need an account.
-- CORS allows the configured origin and local Vite origin only. The server binds to loopback by default. This is not a production deployment/security guarantee.
+- CORS allows the configured origin and local Vite origins on ports 5173 and 5174. The local server binds to loopback by default. This is not a production deployment/security guarantee.
 
 ## Data model
 
-SQLite stores:
+SQLite stores (schema changes are guarded by `PRAGMA user_version` and lookup indexes):
 
 - `briefs`: ID, original source message, creation time, last update time, final approval time.
 - `brief_items`: one row per fixed website checklist key; state is `confirmed`, `missing`, or `assumption`; includes value, evidence quote, choices, rank, client approval flag, and developer review flag.
 - `share_links`: one active token hash per brief, with revocation state.
-- `answers`: append-only client answer history with a flag for “Not sure”.
+- `answers`: append-only client answer history with a flag for recognized uncertainty.
 - `deliverables`: fixed checklist entries with completion state.
 - `follow_ups`: generated draft history; drafts are not sent automatically.
 - `question_prompts`: first-served timestamp and draft-created timestamp for each checklist question, used to make overdue draft generation idempotent.
@@ -89,8 +95,10 @@ All JSON request bodies must be objects and are limited to 1 MB. `source_text` i
 | Method and path | Access | Behavior |
 |---|---|---|
 | `GET /api/health` | Public | `{ "status": "ok" }`. |
-| `POST /api/briefs` | Admin | Create a brief from `{ "source_text": "..." }`; returns `201` and the brief including fixed checklist items and `next_question`. |
-| `GET /api/briefs` | Admin | List briefs with status, missing/approval counts, and whether a link is active. |
+| `POST /api/refine` | Public | Accept `{ "prompt": "..." }` (or legacy `source_text`), run AI refinement, and return a structured result; returns `503 ai_not_configured` without an API key. |
+| `POST /api/public/briefs` | Public | Create a brief from `{ "source_text": "..." }` without admin auth; limited to five requests/IP/15 minutes per process; returns `201` with `brief` and `deliverables`. |
+| `POST /api/briefs` | Admin | Create a brief from `{ "source_text": "..." }`; returns `201` with the brief, fixed checklist items, `next_question`, and `deliverables`. |
+| `GET /api/briefs?limit=50&cursor=...` | Admin | List briefs with status, missing/approval counts, and link state. `limit` is 1–100; response includes `next_cursor` or `null`. |
 | `GET /api/briefs/:id` | Admin | Read source, all items, evidence, approval state, and next question. |
 | `PATCH /api/briefs/:id/items/:key` | Admin | Review/edit an item. Allowed fields: `status`, `value`, `evidence_quote`, `reviewed`. A `confirmed` state requires a non-empty quote matching the original message or a saved answer for that same checklist key exactly; uncertain answers cannot be marked confirmed. Changing an assumption resets its client approval. Only the client link can approve assumptions. Any item patch defaults `reviewed` to true. |
 | `POST /api/briefs/:id/share-link` | Admin | Create/rotate link token; returns `token`, `api_url`, and configured `client_url` (or `null`). |
@@ -158,12 +166,12 @@ Example brief response (shortened):
 }
 ```
 
-Client-link answers can be plain text or one of the returned suggested choices. Only the exact “Not sure” variants are automatically mapped to assumptions; other free text is recorded as a client-confirmed answer with that exact answer as its evidence. Final developer approval returns `{ "brief": { ... } }` with `status: "approved"`; the PDF route returns binary PDF data rather than JSON.
+Client-link answers can be plain text or one of the returned suggested choices. Answers containing explicit uncertainty are recorded as assumptions; other non-empty free text is recorded as confirmed with that exact answer as its evidence. Final developer approval returns `{ "brief": { ... } }` with `status: "approved"`; the PDF route returns binary PDF data rather than JSON.
 
 ## Product scope and remaining work
 
 Implemented API workflows support website briefs, fixed checklist questions, one-at-a-time client answers, assumption approvals, developer item review, final developer approval, deliverable completion, timed follow-up draft generation, and PDF export. When the current question is first served through the client link, the backend records the time. If it remains the highest-ranked Missing item without an answer for 72 hours (configurable), the running backend creates one draft; it does not send the draft. The scheduler checks on startup and at the configured interval. The supplied brief’s out-of-scope items remain out of scope: payments, chat, voice notes, and non-website projects.
 
-The backend does not send follow-up messages or email reminders. The PDF is a text-based document, not a fillable AcroForm. The browser marketing demo is not yet a full developer dashboard/client questionnaire and does not call these endpoints; a frontend implementation must use the contracts above and pass the admin Bearer token only in a trusted developer surface, never in the public client page.
+The backend does not send follow-up messages or email reminders. The PDF is a text-based document, not a fillable AcroForm. The browser composer uses `/api/refine`, but the complete brief lifecycle is not yet integrated into dashboard/client screens; a frontend implementation must use the contracts above and pass the admin Bearer token only in a trusted developer surface, never in the public client page.
 
-Before public production deployment, replace the shared-token model with account-scoped authentication and authorization, add rate limiting and operational monitoring/backups, configure HTTPS and production CORS, and choose a durable managed database. The current SQLite/local HTTP service is a self-hosted starting backend and has not been deployed.
+The checked-in Vercel functions expose health, public brief creation, and prompt refinement only; the developer brief and client-link lifecycle routes are currently available through the local WEBrick service, not deployed as Vercel functions. The Vercel function adapter defaults SQLite to `/tmp/oneask.sqlite3`. Serverless files are ephemeral and instances may not share that database, so Vercel deployment is a demo path only and must not be used for durable brief storage. Before public production deployment, replace the shared-token model with account-scoped authorization, expose the complete API, use a durable managed database and distributed rate limiting, add operational monitoring/backups, and configure HTTPS and production CORS. The SQLite/local HTTP service is a self-hosted starting backend, not a production multi-user service.
