@@ -97,7 +97,7 @@ OneAsk helps freelance developers and small agencies convert unstructured notes 
 
 ## Screenshots
 
-### Desktop (`1280x800`)
+### Desktop (`1440x900`)
 
 | Hero | Chat Box & Clarity Tools |
 |---|---|
