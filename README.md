@@ -1,5 +1,5 @@
 <div align="center"> 
-
+ 
 <img src="docs/media/oneask-logo.png" alt="OneAsk logo" width="72" height="72" />
 
 <h1>OneAsk</h1>
