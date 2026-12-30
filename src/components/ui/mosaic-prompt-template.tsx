@@ -596,6 +596,7 @@ export default function MosaicPromptTemplate({
   const mixRef = React.useRef({ a: 0, b: 0, ptr: [0.5, 0.5], ptrOn: 0, rippleAt: -1e9, ripplePos: null as [number, number] | null, dirty: true })
   const prevHeight = React.useRef(0)
   const buildTl = React.useRef(null as gsap.core.Timeline | null)
+  const heroOutRef = React.useRef<{ timeline: gsap.core.Timeline; targets: Element[] } | null>(null)
   const morphTimer = React.useRef(0)
   const tapRippleTimer = React.useRef(0)
   const abortRef = React.useRef(null as AbortController | null)
@@ -948,7 +949,17 @@ export default function MosaicPromptTemplate({
     }
     const compact = typeof window !== "undefined" && (window.innerWidth <= 760 || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches))
     const kids = card.querySelectorAll(".mpt-enter")
-    const tw = gsap.fromTo(card, { height: from }, { height: card.scrollHeight, duration: compact ? 0.38 : 0.6, ease: "expo.out", clearProps: "height" })
+    const tw = gsap.fromTo(
+      card,
+      { height: from },
+      {
+        height: card.scrollHeight,
+        duration: compact ? 0.38 : 0.6,
+        ease: "expo.out",
+        clearProps: "height",
+        onComplete: () => ScrollTrigger.refresh(),
+      },
+    )
     const tk = gsap.fromTo(
       kids,
       compact ? { opacity: 0, y: 8 } : { opacity: 0, y: 12, filter: "blur(6px)" },
@@ -1609,10 +1620,12 @@ export default function MosaicPromptTemplate({
           .fromTo(q(".mpt-composer"), { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.65, clearProps: "transform" }, 0.2)
           .fromTo(q(".mpt-cue .mpt-picon, .mpt-brand, .mpt-burger"), { opacity: 0 }, { opacity: 1, duration: 0.55 }, 0.15)
 
+        const outTargets = q(".mpt-composer-wrap, .mpt-cue") as Element[]
         const out = gsap.timeline({
           scrollTrigger: { trigger: hero, scroller, start: "top top", end: "bottom top", scrub: 0.5 },
         })
-        out.to(q(".mpt-composer-wrap, .mpt-cue"), { y: -36, opacity: 0, ease: "power1.in" }, 0)
+        out.to(outTargets, { y: -36, opacity: 0, ease: "power1.in" }, 0)
+        heroOutRef.current = { timeline: out, targets: outTargets }
 
         const fadeUp = (targets: Element[], trigger: Element) =>
           gsap.fromTo(
@@ -1649,6 +1662,9 @@ export default function MosaicPromptTemplate({
           .fromTo(q(".mpt-links"), { opacity: 0 }, { opacity: 1, duration: 0.8 }, 0.3)
 
         // leaving the hero: glyphs scatter upward one by one, the composer sinks back
+        const composerWrap = q(".mpt-composer-wrap") as Element[]
+        const cue = q(".mpt-cue") as Element[]
+        const outTargets = [...heroGlyphs, ...composerWrap, ...cue]
         const out = gsap.timeline({
           scrollTrigger: { trigger: hero, scroller, start: "top top", end: "bottom top", scrub: 0.8 },
         })
@@ -1662,8 +1678,9 @@ export default function MosaicPromptTemplate({
             stagger: { amount: 0.5, from: "random" },
             ease: "power2.in",
           })
-          .to(q(".mpt-composer-wrap"), { y: -80, scale: 0.92, opacity: 0, ease: "power2.in" }, 0.15)
-          .to(q(".mpt-cue"), { opacity: 0, y: 20 }, 0)
+          .to(composerWrap, { y: -80, scale: 0.92, opacity: 0, ease: "power2.in" }, 0.15)
+          .to(cue, { opacity: 0, y: 20 }, 0)
+        heroOutRef.current = { timeline: out, targets: outTargets }
 
         // a few pixels catch the accent now and then
         const shimmer = () => {
@@ -1858,9 +1875,29 @@ export default function MosaicPromptTemplate({
     return () => {
       window.clearTimeout(t)
       ro.disconnect()
+      heroOutRef.current = null
       ctx.revert()
     }
   }, [reduced, features.length, plans.length, headline.join("|")])
+
+  // keep an open/building result at full opacity without scroll fade or pinning,
+  // and restore hero scroll fade plus trigger bounds when returning to idle or resizing content
+  useIsoLayoutEffect(() => {
+    const out = heroOutRef.current
+    if (out) {
+      if (phase !== "idle") {
+        out.timeline.progress(0).pause()
+        out.timeline.scrollTrigger?.disable(true, false)
+        gsap.set(out.targets, { clearProps: "x,y,scale,rotation,opacity" })
+      } else {
+        out.timeline.scrollTrigger?.enable(true, false)
+      }
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      ScrollTrigger.refresh()
+    })
+    return () => window.cancelAnimationFrame(rafId)
+  }, [phase, reduced, brief, refined])
 
   // the nav pill slides to the active link
   useIsoLayoutEffect(() => {
