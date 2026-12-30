@@ -2382,11 +2382,6 @@ export default function MosaicPromptTemplate({
                           ))}
                         </section>
                       )}
-                      {brief.client_url && (
-                        <p className="mpt-result-link mpt-enter">
-                          Client questionnaire: <a href={brief.client_url} target="_blank" rel="noreferrer">{brief.client_url}</a>
-                        </p>
-                      )}
                       {brief.next_question && (
                         <section className="mpt-follow-up mpt-enter" aria-labelledby="mpt-follow-up-title">
                           <h2 id="mpt-follow-up-title">Share-ready client follow-up</h2>
