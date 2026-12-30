@@ -57,6 +57,57 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "unauthorized", payload.dig("error", "code")
   end
 
+  def test_rate_limiter_bounds_client_state_and_prunes_expired_buckets
+    limiter = OneAsk::RateLimiter.new(
+      max_requests: 2,
+      window_seconds: 10,
+      max_clients: 2,
+      cleanup_interval: 5
+    )
+
+    assert_equal [true, 0], limiter.allow?("192.0.2.1", 0)
+    assert_equal [true, 0], limiter.allow?("192.0.2.2", 0)
+    assert_equal [false, 10], limiter.allow?("192.0.2.3", 1)
+    assert_equal [true, 0], limiter.allow?("192.0.2.3", 11)
+  end
+
+  def test_brief_listing_uses_cursor_pagination_without_skipping_ties
+    3.times { create_brief }
+
+    first_status, first = json_response(request("GET", "/api/briefs?limit=2"))
+    second_status, second = json_response(request("GET", "/api/briefs?limit=2&cursor=#{first.fetch('next_cursor')}"))
+
+    assert_equal 200, first_status
+    assert_equal 200, second_status
+    assert_equal 2, first.fetch("briefs").length
+    assert_equal 1, second.fetch("briefs").length
+    assert_nil second["next_cursor"]
+    ids = first.fetch("briefs").concat(second.fetch("briefs")).map { |brief| brief.fetch("id") }
+    assert_equal 3, ids.uniq.length
+  end
+
+  def test_brief_listing_rejects_invalid_pagination
+    status, payload = json_response(request("GET", "/api/briefs?limit=1000"))
+
+    assert_equal 400, status
+    assert_equal "invalid_pagination", payload.dig("error", "code")
+
+    status, payload = json_response(request("GET", "/api/briefs?cursor=bad"))
+    assert_equal 400, status
+    assert_equal "invalid_cursor", payload.dig("error", "code")
+  end
+
+  def test_schema_migration_is_versioned_and_idempotent
+    brief = create_brief
+    OneAsk::App.new(db_path: @db_path, admin_token: ADMIN)
+    db = SQLite3::Database.new(@db_path)
+
+    assert_equal 1, db.get_first_value("PRAGMA user_version")
+    assert_equal 1, db.get_first_value("SELECT COUNT(*) FROM briefs WHERE id = ?", [brief.fetch("id")])
+  ensure
+    db&.close
+  end
+
   def test_vercel_handler_adapts_requests_to_the_public_brief_api
     handler = OneAsk::VercelHandler.build("/api/public/briefs", app: @app)
     request = Struct.new(:request_method, :header, :body).new(

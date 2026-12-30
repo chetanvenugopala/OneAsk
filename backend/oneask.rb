@@ -1,4 +1,5 @@
 require "json"
+require "base64"
 require "securerandom"
 require "digest"
 require "openssl"
@@ -64,17 +65,34 @@ module OneAsk
 
   class RateLimiter
     def initialize(max_requests: Integer(ENV.fetch("ONEASK_RATE_LIMIT_MAX", "20")),
-                   window_seconds: Float(ENV.fetch("ONEASK_RATE_LIMIT_WINDOW_SECONDS", "60")))
+                   window_seconds: Float(ENV.fetch("ONEASK_RATE_LIMIT_WINDOW_SECONDS", "60")),
+                   max_clients: Integer(ENV.fetch("ONEASK_RATE_LIMIT_MAX_CLIENTS", "10000")),
+                   cleanup_interval: Float(ENV.fetch("ONEASK_RATE_LIMIT_CLEANUP_SECONDS", "30")))
       @max_requests = [max_requests, 1].max
       @window_seconds = window_seconds.positive? ? window_seconds : 60.0
+      @max_clients = [max_clients, 1].max
+      @cleanup_interval = cleanup_interval.positive? ? cleanup_interval : 30.0
       @buckets = {}
       @mutex = Mutex.new
+      @last_cleanup = 0.0
     end
 
     def allow?(key, now_ts = Process.clock_gettime(Process::CLOCK_MONOTONIC))
       @mutex.synchronize do
-        bucket = (@buckets[key] ||= [])
         cutoff = now_ts - @window_seconds
+        if now_ts - @last_cleanup >= @cleanup_interval
+          @buckets.delete_if do |_client, timestamps|
+            timestamps.reject! { |ts| ts <= cutoff }
+            timestamps.empty?
+          end
+          @last_cleanup = now_ts
+        end
+
+        bucket = @buckets[key]
+        unless bucket
+          return [false, [@window_seconds.ceil, 1].max] if @buckets.length >= @max_clients
+          bucket = @buckets[key] = []
+        end
         bucket.reject! { |ts| ts <= cutoff }
         if bucket.length >= @max_requests
           retry_after = ((bucket.first + @window_seconds) - now_ts).ceil
@@ -111,10 +129,11 @@ module OneAsk
     end
 
     def call(method, path, headers = {}, body = nil, client_ip = "local")
-      return response(200, { status: "ok" }) if method == "GET" && path == "/api/health"
+      route_path, query = path.to_s.split("?", 2)
+      return response(200, { status: "ok" }) if method == "GET" && route_path == "/api/health"
       return response(204, nil) if method == "OPTIONS"
 
-      if method == "POST" && path == "/api/refine"
+      if method == "POST" && route_path == "/api/refine"
         allowed, retry_after = @rate_limiter.allow?(client_ip.to_s)
         unless allowed
           return response(429, { error: { code: "rate_limited", message: "Too many requests. Please wait #{retry_after}s and try again." } },
@@ -123,18 +142,18 @@ module OneAsk
         return refine_brief(parse_json(body))
       end
 
-      segments = path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
-      if method == "POST" && path == "/api/public/briefs"
+      segments = route_path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
+      if method == "POST" && route_path == "/api/public/briefs"
         enforce_public_brief_limit!(client_ip)
         return create_brief(parse_json(body))
       end
-      if method == "POST" && path == "/api/briefs"
+      if method == "POST" && route_path == "/api/briefs"
         require_admin(headers)
         return create_brief(parse_json(body))
       end
-      if method == "GET" && path == "/api/briefs"
+      if method == "GET" && route_path == "/api/briefs"
         require_admin(headers)
-        return response(200, { briefs: list_briefs })
+        return response(200, list_briefs(query))
       end
 
       if segments[0, 2] == ["api", "briefs"] && segments.length >= 3
@@ -263,6 +282,10 @@ module OneAsk
 
     def migrate
       with_db do |db|
+        version = db.get_first_value("PRAGMA user_version").to_i
+        next if version >= 1
+
+        db.transaction(:exclusive)
         db.execute_batch(<<~SQL)
           CREATE TABLE IF NOT EXISTS briefs (
             id TEXT PRIMARY KEY,
@@ -326,6 +349,20 @@ module OneAsk
         db.execute("ALTER TABLE briefs ADD COLUMN approved_at TEXT") unless brief_columns.include?("approved_at")
         item_columns = db.execute("PRAGMA table_info(brief_items)").map { |column| column["name"] }
         db.execute("ALTER TABLE brief_items ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0") unless item_columns.include?("reviewed")
+        db.execute_batch(<<~SQL)
+          CREATE INDEX IF NOT EXISTS idx_brief_items_status_approval
+            ON brief_items(brief_id, status, approved);
+          CREATE INDEX IF NOT EXISTS idx_brief_items_reviewed
+            ON brief_items(brief_id, reviewed);
+          CREATE INDEX IF NOT EXISTS idx_answers_evidence
+            ON answers(brief_id, item_key, answer, not_sure);
+          CREATE INDEX IF NOT EXISTS idx_follow_ups_brief_created
+            ON follow_ups(brief_id, created_at DESC);
+          CREATE INDEX IF NOT EXISTS idx_question_prompts_due
+            ON question_prompts(first_shown_at, follow_up_created_at, item_key);
+          PRAGMA user_version = 1;
+        SQL
+        db.commit
       end
       File.chmod(0o600, @db_path) if File.file?(@db_path)
     end
@@ -585,22 +622,64 @@ module OneAsk
       false
     end
 
-    def list_briefs
+    def list_briefs(query_string)
+      begin
+        options = URI.decode_www_form(query_string.to_s)
+      rescue ArgumentError
+        raise ApiError.new(400, "invalid_pagination", "Pagination query parameters are invalid.")
+      end
+      params = options.to_h
+      raise ApiError.new(400, "invalid_pagination", "limit and cursor may each be specified only once.") if params.length != options.length
+
+      raw_limit = params.fetch("limit", "50")
+      raise ApiError.new(400, "invalid_pagination", "limit must be an integer from 1 to 100.") unless raw_limit.match?(/\A\d+\z/)
+      limit = raw_limit.to_i
+      raise ApiError.new(400, "invalid_pagination", "limit must be an integer from 1 to 100.") unless (1..100).cover?(limit)
+
+      cursor = decode_brief_cursor(params["cursor"])
+      cursor_filter = cursor ? "WHERE (b.created_at < ? OR (b.created_at = ? AND b.id < ?))" : ""
+      query_params = cursor ? [cursor["created_at"], cursor["created_at"], cursor["id"], limit + 1] : [limit + 1]
       with_db do |db|
-        db.execute(<<~SQL).map do |row|
+        rows = db.execute(<<~SQL, query_params)
           SELECT b.id, b.created_at, b.updated_at, b.approved_at,
                  (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.status = 'missing') AS missing_count,
                  (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.status = 'assumption' AND i.approved = 0) AS pending_approval_count,
                  (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.reviewed = 0) AS unreviewed_count,
                  EXISTS(SELECT 1 FROM share_links s WHERE s.brief_id = b.id AND s.active = 1) AS share_link_active
-          FROM briefs b ORDER BY b.created_at DESC
+          FROM briefs b
+          #{cursor_filter}
+          ORDER BY b.created_at DESC, b.id DESC
+          LIMIT ?
         SQL
+        has_more = rows.length > limit
+        page = rows.first(limit).map do |row|
           { id: row["id"], status: status_for(row["missing_count"], row["pending_approval_count"], row["unreviewed_count"], row["approved_at"]),
             missing_count: row["missing_count"], pending_approval_count: row["pending_approval_count"],
             unreviewed_count: row["unreviewed_count"],
             share_link_active: row["share_link_active"] == 1, created_at: row["created_at"], updated_at: row["updated_at"] }
         end
+        last = rows[limit - 1]
+        next_cursor = if has_more && last
+                        Base64.urlsafe_encode64(JSON.generate(created_at: last["created_at"], id: last["id"]), padding: false)
+                      end
+        { briefs: page, next_cursor: next_cursor }
       end
+    end
+
+    def decode_brief_cursor(value)
+      return nil if value.to_s.empty?
+      unless value.match?(/\A[A-Za-z0-9_-]+\z/)
+        raise ApiError.new(400, "invalid_cursor", "cursor is invalid.")
+      end
+
+      data = JSON.parse(Base64.urlsafe_decode64(value))
+      unless data.is_a?(Hash) && data["created_at"].is_a?(String) && data["id"].is_a?(String) &&
+             !data["created_at"].empty? && !data["id"].empty?
+        raise ApiError.new(400, "invalid_cursor", "cursor is invalid.")
+      end
+      data
+    rescue ArgumentError, JSON::ParserError
+      raise ApiError.new(400, "invalid_cursor", "cursor is invalid.")
     end
 
     def fetch_brief(id)
