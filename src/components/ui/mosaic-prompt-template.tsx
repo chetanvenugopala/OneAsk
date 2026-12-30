@@ -56,7 +56,6 @@ export type MosaicSubmit = {
   platform: string
   model: string
   files: string[]
-  questionOverrides?: Record<string, string>
   signal?: AbortSignal
 }
 
@@ -94,103 +93,6 @@ export type MosaicBrief = {
   acceptance_criteria?: MosaicAcceptanceCriterion[]
   version?: number
   client_url?: string
-}
-
-type SavedBriefDraft = {
-  id: string
-  source_text: string
-  updated_at: string
-  brief: MosaicBrief | null
-  checked_criteria: string[]
-  question_overrides: Record<string, string>
-}
-
-const SAVED_DRAFTS_KEY = "oneask:saved-drafts:v1"
-const SAVED_QUESTIONS_KEY = "oneask:question-templates:v1"
-const QUESTION_CATEGORIES = [
-  { key: "purpose", label: "Website goal" },
-  { key: "audience", label: "Target audience" },
-  { key: "pages", label: "Pages and structure" },
-  { key: "features", label: "Required features" },
-  { key: "content", label: "Text and media" },
-  { key: "brand_assets", label: "Branding" },
-  { key: "domain_hosting", label: "Domain and hosting" },
-  { key: "timeline", label: "Timeline" },
-  { key: "integrations", label: "External services" },
-  { key: "budget", label: "Budget" },
-  { key: "maintenance", label: "Ongoing updates" },
-]
-
-type ReusableQuestionTemplate = { id: string; key: string; question: string }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function isQuestionOverrides(value: unknown): value is Record<string, string> {
-  return isRecord(value) &&
-    Object.entries(value).every(([key, question]) =>
-      QUESTION_CATEGORIES.some((category) => category.key === key) &&
-      typeof question === "string" && question.trim().length > 0 && question.length <= 500
-    )
-}
-
-function isMosaicBrief(value: unknown): value is MosaicBrief {
-  if (typeof value !== "object" || value === null) return false
-  const brief = value as Partial<MosaicBrief>
-  return typeof brief.id === "string" &&
-    typeof brief.source_text === "string" &&
-    Array.isArray(brief.items) &&
-    Array.isArray(brief.deliverables)
-}
-
-function loadSavedDrafts(): { drafts: SavedBriefDraft[]; error: string } {
-  try {
-    const raw = window.localStorage.getItem(SAVED_DRAFTS_KEY)
-    if (!raw) return { drafts: [], error: "" }
-    const value: unknown = JSON.parse(raw)
-    if (!Array.isArray(value)) return { drafts: [], error: "Saved drafts could not be read." }
-    const normalized: unknown[] = value.map((draft: unknown) =>
-      isRecord(draft) && !("question_overrides" in draft)
-        ? { ...draft, question_overrides: {} }
-        : draft
-    )
-    return {
-      drafts: normalized.filter((draft): draft is SavedBriefDraft =>
-        isRecord(draft) &&
-        typeof draft.id === "string" &&
-        typeof draft.source_text === "string" &&
-        typeof draft.updated_at === "string" &&
-        (draft.brief === null || isMosaicBrief(draft.brief)) &&
-        Array.isArray(draft.checked_criteria) &&
-        draft.checked_criteria.every((key: unknown) => typeof key === "string") &&
-        isQuestionOverrides(draft.question_overrides)
-      ),
-      error: "",
-    }
-  } catch {
-    return { drafts: [], error: "Saved drafts are unavailable in this browser." }
-  }
-}
-
-function loadReusableQuestions(): { questions: ReusableQuestionTemplate[]; error: string } {
-  try {
-    const raw = window.localStorage.getItem(SAVED_QUESTIONS_KEY)
-    if (!raw) return { questions: [], error: "" }
-    const value: unknown = JSON.parse(raw)
-    if (!Array.isArray(value)) return { questions: [], error: "Saved question templates could not be read." }
-    return {
-      questions: value.filter((item): item is ReusableQuestionTemplate =>
-        typeof item === "object" && item !== null &&
-        typeof item.id === "string" &&
-        QUESTION_CATEGORIES.some((category) => category.key === item.key) &&
-        typeof item.question === "string" && item.question.trim().length > 0 && item.question.length <= 500
-      ),
-      error: "",
-    }
-  } catch {
-    return { questions: [], error: "Question templates are unavailable in this browser." }
-  }
 }
 
 export interface MosaicPromptTemplateProps {
@@ -635,6 +537,15 @@ const BUILD_STEPS = ["Reading the client request", "Extracting confirmed details
 /* Template                                                            */
 /* ------------------------------------------------------------------ */
 
+const CURSOR_TRAIL_REST = [
+  { x: 11.6, y: 17.0, opacity: 0.5 },
+  { x: 13.7, y: 21.6, opacity: 0.41 },
+  { x: 15.8, y: 26.1, opacity: 0.32 },
+  { x: 17.9, y: 30.7, opacity: 0.23 },
+  { x: 20.0, y: 35.2, opacity: 0.14 },
+  { x: 22.1, y: 39.8, opacity: 0.05 },
+]
+
 export default function MosaicPromptTemplate({
   brand = "Frameloom",
   headline = ["Describe an app", "We'll build it"],
@@ -667,6 +578,7 @@ export default function MosaicPromptTemplate({
   const rootRef = React.useRef(null as HTMLDivElement | null)
   const skyRef = React.useRef(null as HTMLDivElement | null)
   const cursorRef = React.useRef(null as HTMLDivElement | null)
+  const trailRectRefs = React.useRef([] as (SVGRectElement | null)[])
   const headerRef = React.useRef(null as HTMLElement | null)
   const heroRef = React.useRef(null as HTMLElement | null)
   const featuresRef = React.useRef(null as HTMLElement | null)
@@ -688,7 +600,6 @@ export default function MosaicPromptTemplate({
   const tapRippleTimer = React.useRef(0)
   const abortRef = React.useRef(null as AbortController | null)
   const submitControllerRef = React.useRef(null as AbortController | null)
-  const currentDraftIdRef = React.useRef(null as string | null)
 
   const [prompt, setPrompt] = React.useState("")
   const [morphing, setMorphing] = React.useState(false)
@@ -706,16 +617,7 @@ export default function MosaicPromptTemplate({
   const [step, setStep] = React.useState(0)
   const [built, setBuilt] = React.useState({ name: "", platform: "", prompt: "" })
   const [brief, setBrief] = React.useState(null as MosaicBrief | null)
-  const [savedDrafts, setSavedDrafts] = React.useState([] as SavedBriefDraft[])
-  const [draftStorageError, setDraftStorageError] = React.useState("")
-  const [draftsLoaded, setDraftsLoaded] = React.useState(false)
-  const [draftsExpanded, setDraftsExpanded] = React.useState(false)
   const [checkedCriteria, setCheckedCriteria] = React.useState({} as Record<string, boolean>)
-  const [questionTemplates, setQuestionTemplates] = React.useState([] as ReusableQuestionTemplate[])
-  const [questionTemplateError, setQuestionTemplateError] = React.useState("")
-  const [questionOverrides, setQuestionOverrides] = React.useState({} as Record<string, string>)
-  const [templateCategory, setTemplateCategory] = React.useState(QUESTION_CATEGORIES[0].key)
-  const [templateText, setTemplateText] = React.useState("")
   const [followUpTone, setFollowUpTone] = React.useState("warm" as "warm" | "professional" | "brief")
   const [followUpMessage, setFollowUpMessage] = React.useState("")
   const [followUpCopied, setFollowUpCopied] = React.useState(false)
@@ -748,68 +650,6 @@ export default function MosaicPromptTemplate({
       missing.length ? missing.map((item) => item.question).join("\n") : "No follow-up questions are currently missing.",
     ]
   }, [brief])
-
-  React.useEffect(() => {
-    const loaded = loadSavedDrafts()
-    const savedQuestions = loadReusableQuestions()
-    setSavedDrafts(loaded.drafts)
-    setDraftStorageError(loaded.error)
-    setQuestionTemplates(savedQuestions.questions)
-    setQuestionTemplateError(savedQuestions.error)
-    const latest = loaded.drafts[0]
-    if (latest) {
-      currentDraftIdRef.current = latest.id
-      setPrompt(latest.source_text)
-      setBrief(latest.brief)
-      setCheckedCriteria(Object.fromEntries(latest.checked_criteria.map((key) => [key, true])))
-      setQuestionOverrides(latest.question_overrides)
-      if (latest.brief) {
-        setBuilt({ name: appNameFrom(latest.source_text), platform: "Website", prompt: latest.source_text })
-        setStep(BUILD_STEPS.length)
-        setPhase("done")
-      }
-    }
-    setDraftsLoaded(true)
-  }, [])
-
-  React.useEffect(() => {
-    if (!draftsLoaded) return
-    try {
-      window.localStorage.setItem(SAVED_DRAFTS_KEY, JSON.stringify(savedDrafts))
-      setDraftStorageError("")
-    } catch {
-      setDraftStorageError("Could not save drafts in this browser. Export important briefs for safekeeping.")
-    }
-  }, [savedDrafts, draftsLoaded])
-
-  React.useEffect(() => {
-    if (!draftsLoaded) return
-    try {
-      window.localStorage.setItem(SAVED_QUESTIONS_KEY, JSON.stringify(questionTemplates))
-      setQuestionTemplateError("")
-    } catch {
-      setQuestionTemplateError("Could not save reusable questions in this browser.")
-    }
-  }, [questionTemplates, draftsLoaded])
-
-  React.useEffect(() => {
-    if (!draftsLoaded || !prompt.trim()) return
-    const id = currentDraftIdRef.current || (typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(36).slice(2)}`)
-    currentDraftIdRef.current = id
-    const draft: SavedBriefDraft = {
-      id,
-      source_text: prompt,
-      updated_at: new Date().toISOString(),
-      brief,
-      checked_criteria: Object.keys(checkedCriteria).filter((key) => checkedCriteria[key]),
-      question_overrides: questionOverrides,
-    }
-    setSavedDrafts((current) => [draft, ...current.filter((item) => item.id !== id)]
-      .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
-      .slice(0, 10))
-  }, [prompt, brief, checkedCriteria, questionOverrides, draftsLoaded])
 
   React.useEffect(() => {
     if (!brief?.next_question) {
@@ -901,59 +741,6 @@ export default function MosaicPromptTemplate({
     URL.revokeObjectURL(url)
   }
 
-  const openSavedDraft = (draft: SavedBriefDraft) => {
-    currentDraftIdRef.current = draft.id
-    setPrompt(draft.source_text)
-    setBrief(draft.brief)
-    setCheckedCriteria(Object.fromEntries(draft.checked_criteria.map((key) => [key, true])))
-    setQuestionOverrides(draft.question_overrides)
-    setSubmitError("")
-    setRefined(null)
-    if (draft.brief) {
-      setBuilt({ name: appNameFrom(draft.source_text), platform: "Website", prompt: draft.source_text })
-      setStep(BUILD_STEPS.length)
-      setPhase("done")
-    } else {
-      setStep(0)
-      setPhase("idle")
-    }
-  }
-
-  const deleteSavedDraft = (id: string) => {
-    setSavedDrafts((current) => current.filter((draft) => draft.id !== id))
-    if (currentDraftIdRef.current === id) {
-      currentDraftIdRef.current = null
-      setPrompt("")
-      setBrief(null)
-      setCheckedCriteria({})
-      setPhase("idle")
-    }
-  }
-
-  const saveReusableQuestion = () => {
-    const question = templateText.trim()
-    if (!question || question.length > 500) {
-      setQuestionTemplateError("Enter a reusable question of 1-500 characters.")
-      return
-    }
-    setQuestionTemplates((current) => [{
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      key: templateCategory,
-      question,
-    }, ...current].slice(0, 30))
-    setTemplateText("")
-    setQuestionTemplateError("")
-  }
-
-  const selectQuestionTemplate = (category: string, question: string) => {
-    setQuestionOverrides((current) => {
-      const next = { ...current }
-      if (question) next[category] = question
-      else delete next[category]
-      return next
-    })
-  }
-
   const copyFollowUp = async () => {
     try {
       await navigator.clipboard.writeText(followUpMessage)
@@ -1038,7 +825,6 @@ export default function MosaicPromptTemplate({
           platform: platforms[platform]?.label || "",
           model: models[model] || "",
           files,
-          questionOverrides,
           signal: controller.signal,
         }),
         new Promise<void>((resolve) => {
@@ -1091,7 +877,6 @@ export default function MosaicPromptTemplate({
     setSubmitError("")
     if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
     if (!keep) {
-      currentDraftIdRef.current = null
       setPrompt("")
       setFiles([])
       setRefined(null)
@@ -1311,7 +1096,7 @@ export default function MosaicPromptTemplate({
   const onRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (reduced || e.pointerType === "mouse" || !e.isPrimary) return
     const target = e.target instanceof Element ? e.target : null
-    if (target?.closest("button,a,input,textarea,select,label,form,details,summary,[role='button'],[role='slider'],[role='menu'],[role='radiogroup'],.mpt-composer,.mpt-plan,.mpt-feature,.mpt-sheet,.mpt-local-drafts,.mpt-question-library")) {
+    if (target?.closest("button,a,input,textarea,select,label,form,[role='button'],[role='slider'],[role='menu'],[role='radiogroup'],.mpt-composer,.mpt-plan,.mpt-feature,.mpt-sheet")) {
       return
     }
     const root = rootRef.current
@@ -1547,9 +1332,143 @@ export default function MosaicPromptTemplate({
     const cursor = cursorRef.current
     if (!root || !cursor || !window.matchMedia("(hover: hover) and (pointer: fine)").matches) return
 
+    const TEXT_INPUT_SELECTOR = "input,textarea,[contenteditable='true']"
+    const RELAX_DELAY_MS = 90
+    const RELAX_DURATION_MS = 180
+    const MAX_SAMPLES = 28
+    const TRAIL_STEP = 5.02
+    const MAX_ARC = 64
+    const ANCHOR_SVG_X = 11.6
+    const ANCHOR_SVG_Y = 17.0
+    const ANCHOR_TIP_DX = ANCHOR_SVG_X - 4
+    const ANCHOR_TIP_DY = ANCHOR_SVG_Y - 3
+    const REST_DX = 0.4182
+    const REST_DY = 0.9084
+    const samples: { x: number; y: number }[] = []
+    let trailRaf = 0
+    let lastMoveAt = 0
+    let anchorX = -1e4
+    let anchorY = -1e4
+
+    const resetTrailAtRest = () => {
+      for (let i = 1; i < CURSOR_TRAIL_REST.length; i++) {
+        const pt = CURSOR_TRAIL_REST[i]
+        trailRectRefs.current[i]?.setAttribute("transform", `translate(${pt.x} ${pt.y}) rotate(-25)`)
+      }
+    }
+
+    const clearTrail = () => {
+      if (trailRaf) {
+        cancelAnimationFrame(trailRaf)
+        trailRaf = 0
+      }
+      samples.length = 0
+      resetTrailAtRest()
+    }
+
+    const trimSamples = () => {
+      let arc = 0
+      for (let i = samples.length - 1; i > 0; i--) {
+        arc += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+        if (arc > MAX_ARC) {
+          samples.splice(0, i - 1)
+          break
+        }
+      }
+      if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES)
+    }
+
+    const pathArcLength = () => {
+      let arc = 0
+      for (let i = samples.length - 1; i > 0; i--) {
+        arc += Math.hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+      }
+      return arc
+    }
+
+    const samplePathAtDist = (distTarget: number): { x: number; y: number } => {
+      let remaining = distTarget
+      for (let i = samples.length - 1; i > 0; i--) {
+        const a = samples[i]
+        const b = samples[i - 1]
+        const segX = b.x - a.x
+        const segY = b.y - a.y
+        const segLen = Math.hypot(segX, segY)
+        if (segLen < 0.001) continue
+        if (remaining <= segLen) {
+          const t = remaining / segLen
+          return { x: a.x + segX * t, y: a.y + segY * t }
+        }
+        remaining -= segLen
+      }
+      const tail = samples[0] || { x: anchorX, y: anchorY }
+      return { x: tail.x + REST_DX * remaining, y: tail.y + REST_DY * remaining }
+    }
+
+    const drawFrame = (now: number): boolean => {
+      if (reduced || document.hidden) {
+        clearTrail()
+        return false
+      }
+      const idleMs = Math.max(0, now - lastMoveAt)
+      const relaxT = idleMs <= RELAX_DELAY_MS ? 0 : Math.min(1, (idleMs - RELAX_DELAY_MS) / RELAX_DURATION_MS)
+      const easedRelax = 1 - Math.pow(1 - relaxT, 2)
+      const arc = pathArcLength()
+      const moveWeight = (1 - easedRelax) * Math.min(1, arc / 14)
+
+      if (moveWeight <= 0.001 || samples.length <= 1) {
+        resetTrailAtRest()
+        if (relaxT >= 1 && samples.length > 1) {
+          samples.length = 0
+          samples.push({ x: anchorX, y: anchorY })
+        }
+        return false
+      }
+
+      let curX = ANCHOR_SVG_X
+      let curY = ANCHOR_SVG_Y
+      for (let i = 1; i < CURSOR_TRAIL_REST.length; i++) {
+        let dirX = REST_DX
+        let dirY = REST_DY
+        const targetViewport = samplePathAtDist(i * TRAIL_STEP)
+        const targetSvgX = ANCHOR_SVG_X + (targetViewport.x - anchorX)
+        const targetSvgY = ANCHOR_SVG_Y + (targetViewport.y - anchorY)
+        const toX = targetSvgX - curX
+        const toY = targetSvgY - curY
+        const toLen = Math.hypot(toX, toY)
+        if (toLen > 0.001) {
+          const pathX = toX / toLen
+          const pathY = toY / toLen
+          const w = moveWeight * (i === 1 ? 0.5 : i === 2 ? 0.8 : 1)
+          const blendX = REST_DX * (1 - w) + pathX * w
+          const blendY = REST_DY * (1 - w) + pathY * w
+          const blendLen = Math.hypot(blendX, blendY) || 1
+          dirX = blendX / blendLen
+          dirY = blendY / blendLen
+        }
+        curX += dirX * TRAIL_STEP
+        curY += dirY * TRAIL_STEP
+        const angle = (Math.atan2(dirY, dirX) * 180) / Math.PI - 90
+        trailRectRefs.current[i]?.setAttribute(
+          "transform",
+          `translate(${curX.toFixed(2)} ${curY.toFixed(2)}) rotate(${angle.toFixed(1)})`,
+        )
+      }
+
+      return relaxT < 1 && arc > 0.5
+    }
+
+    const tick = (now: number) => {
+      trailRaf = 0
+      if (drawFrame(now)) trailRaf = requestAnimationFrame(tick)
+    }
+
+    resetTrailAtRest()
+
     const hide = () => {
       cursor.dataset.visible = "false"
       root.removeAttribute("data-cursor-active")
+      clearTrail()
     }
     const move = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") {
@@ -1557,30 +1476,61 @@ export default function MosaicPromptTemplate({
         return
       }
 
-      cursor.style.transform = `translate3d(${event.clientX}px, ${event.clientY}px, 0)`
-      cursor.dataset.visible = "true"
-      root.dataset.cursorActive = "true"
       const target = event.target instanceof Element ? event.target : null
-      cursor.dataset.interactive = target?.closest("a,button,input,textarea,[role='button'],[role='slider']") ? "true" : "false"
+      const overTextInput = Boolean(target?.closest(TEXT_INPUT_SELECTOR))
+      cursor.style.transform = `translate3d(${event.clientX - 4}px, ${event.clientY - 3}px, 0)`
+      root.dataset.cursorActive = "true"
+      cursor.dataset.interactive = target?.closest("a,button,[role='button'],[role='slider']") ? "true" : "false"
+
+      if (overTextInput) {
+        cursor.dataset.visible = "false"
+        clearTrail()
+        return
+      }
+
+      cursor.dataset.visible = "true"
+
+      if (!reduced && !document.hidden) {
+        const now = performance.now()
+        anchorX = event.clientX + ANCHOR_TIP_DX
+        anchorY = event.clientY + ANCHOR_TIP_DY
+        const last = samples[samples.length - 1]
+        if (!last || Math.hypot(anchorX - last.x, anchorY - last.y) >= 1) {
+          samples.push({ x: anchorX, y: anchorY })
+          trimSamples()
+        }
+        lastMoveAt = now
+        if (drawFrame(now) && !trailRaf) {
+          trailRaf = requestAnimationFrame(tick)
+        }
+      }
     }
-    const press = () => {
+    const press = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse") return
       cursor.dataset.pressed = "true"
     }
     const release = () => {
       cursor.dataset.pressed = "false"
     }
+    const onVis = () => {
+      if (document.hidden) clearTrail()
+    }
 
-    root.addEventListener("pointermove", move)
+    root.addEventListener("pointermove", move, { passive: true })
     root.addEventListener("pointerleave", hide)
-    root.addEventListener("pointerdown", press)
-    window.addEventListener("pointerup", release)
+    root.addEventListener("pointerdown", press, { passive: true })
+    window.addEventListener("pointerup", release, { passive: true })
+    document.addEventListener("visibilitychange", onVis)
     return () => {
+      clearTrail()
+      hide()
       root.removeEventListener("pointermove", move)
       root.removeEventListener("pointerleave", hide)
       root.removeEventListener("pointerdown", press)
       window.removeEventListener("pointerup", release)
+      document.removeEventListener("visibilitychange", onVis)
     }
-  }, [])
+  }, [reduced])
 
   /* ---------- choreography ---------- */
 
@@ -1992,14 +1942,23 @@ export default function MosaicPromptTemplate({
       <style>{MPT_CSS}</style>
 
       <div ref={cursorRef} className="mpt-cursor" aria-hidden="true">
-        <svg className="mpt-cursor-arrow" viewBox="0 0 32 40" focusable="false">
-          <path
-            className="mpt-cursor-outline"
-            d="M2 2 2 29 9.5 21.5 15.5 35 21 32.5 14.8 19.8 26 19Z"
-          />
-          <path className="mpt-cursor-detail" d="M5 7v16l4.3-4.2" />
-          <rect className="mpt-cursor-pixel" x="22" y="24" width="3" height="3" />
-          <rect className="mpt-cursor-pixel" x="25" y="28" width="2" height="2" />
+        <svg className="mpt-cursor-arrow" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" overflow="visible" focusable="false">
+          {!reduced && CURSOR_TRAIL_REST.map((pt, i) => (
+            <rect
+              key={i}
+              ref={(el) => {
+                trailRectRefs.current[i] = el
+              }}
+              x={-1.5}
+              y={-1.5}
+              width={3}
+              height={3}
+              fill="#fff"
+              fillOpacity={pt.opacity}
+              transform={`translate(${pt.x} ${pt.y}) rotate(-25)`}
+            />
+          ))}
+          <path d="M4 3 L4 20 L9.5 15 L17 15 Z" fill="#fff" stroke="#111" strokeWidth="1.4" strokeLinejoin="round" />
         </svg>
       </div>
       <div ref={skyRef} className="mpt-sky" aria-hidden="true">
@@ -2059,78 +2018,6 @@ export default function MosaicPromptTemplate({
               <PixelText key={i} text={line} maxWidth={headWidth} />
             ))}
           </h1>
-
-          {(savedDrafts.length > 0 || draftStorageError) && (
-            <section className="mpt-local-drafts" aria-label="Saved drafts">
-              <div className="mpt-local-drafts-head">
-                <button type="button" className="mpt-local-drafts-toggle" aria-expanded={draftsExpanded}
-                  onClick={() => setDraftsExpanded((expanded) => !expanded)}>
-                  Saved drafts on this device ({savedDrafts.length})
-                </button>
-                <span>Autosaved locally</span>
-              </div>
-              {draftStorageError && <p className="mpt-local-drafts-error" role="alert">{draftStorageError}</p>}
-              {draftsExpanded && savedDrafts.length > 0 && (
-                <ul className="mpt-local-drafts-list">
-                  {savedDrafts.map((draft) => (
-                    <li key={draft.id}>
-                      <button type="button" className="mpt-local-draft-open" onClick={() => openSavedDraft(draft)}>
-                        <strong>{appNameFrom(draft.source_text)}</strong>
-                        <small>{draft.brief ? "Brief saved" : "Request draft"} · {new Date(draft.updated_at).toLocaleString()}</small>
-                      </button>
-                      <button type="button" className="mpt-local-draft-delete" aria-label={`Delete ${appNameFrom(draft.source_text)} draft`}
-                        onClick={() => deleteSavedDraft(draft.id)}>Delete</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </section>
-          )}
-
-          <details className="mpt-question-library">
-            <summary>Reusable client questions ({questionTemplates.length})</summary>
-            <p>Save questions on this device and choose one to replace a topic’s default question in future briefs.</p>
-            <label>
-              Topic
-              <select value={templateCategory} onChange={(event) => setTemplateCategory(event.target.value)}>
-                {QUESTION_CATEGORIES.map((category) => (
-                  <option key={category.key} value={category.key}>{category.label}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Question to use for this topic
-              <select value={questionOverrides[templateCategory] || ""}
-                onChange={(event) => selectQuestionTemplate(templateCategory, event.target.value)}>
-                <option value="">Use OneAsk's default question</option>
-                {questionTemplates.filter((item) => item.key === templateCategory).map((item) => (
-                  <option key={item.id} value={item.question}>{item.question}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Save a reusable question
-              <textarea rows={2} maxLength={500} value={templateText}
-                onChange={(event) => setTemplateText(event.target.value)}
-                placeholder="Write a clear question for the client" />
-            </label>
-            <button type="button" className="mpt-question-save" onClick={saveReusableQuestion}>Save question</button>
-            {questionTemplateError && <p className="mpt-local-drafts-error" role="alert">{questionTemplateError}</p>}
-            {questionTemplates.length > 0 && (
-              <ul className="mpt-question-list">
-                {questionTemplates.map((item) => (
-                  <li key={item.id}>
-                    <span><strong>{QUESTION_CATEGORIES.find((category) => category.key === item.key)?.label}:</strong> {item.question}</span>
-                    <span className="mpt-question-actions">
-                      <button type="button" onClick={() => selectQuestionTemplate(item.key, item.question)}>Use</button>
-                      <button type="button" aria-label={`Delete reusable question: ${item.question}`}
-                        onClick={() => setQuestionTemplates((current) => current.filter((entry) => entry.id !== item.id))}>Delete</button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </details>
 
           <div className="mpt-composer-wrap">
             <form
@@ -2719,16 +2606,15 @@ const MPT_CSS = `
 .mpt-root :where(ul,ol){list-style:none}
 .mpt-root :where(button,textarea,a,input,[role="slider"]):focus-visible{outline:2px solid var(--mpt-a2);outline-offset:3px;border-radius:8px}
 .mpt-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:20px;height:26px;opacity:0;pointer-events:none;will-change:transform,opacity;transition:opacity .16s ease}
+.mpt-cursor{position:fixed;left:0;top:0;z-index:100;width:24px;height:24px;margin:0;padding:0;opacity:0;pointer-events:none;overflow:visible;will-change:transform,opacity;transition:opacity .12s ease}
 .mpt-cursor[data-visible="true"]{opacity:1}
 .mpt-root[data-cursor-active="true"],.mpt-root[data-cursor-active="true"] *{cursor:none!important}
-.mpt-cursor-arrow{display:block;width:20px;height:26px;overflow:visible;transform-origin:2px 2px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 5px var(--mpt-glow));transition:transform .18s cubic-bezier(.16,1,.3,1),filter .18s ease}
-.mpt-cursor-outline{fill:#f4f5f8;stroke:#11131a;stroke-width:2.4;stroke-linejoin:round}
-.mpt-cursor-detail{fill:none;stroke:var(--mpt-a2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
-.mpt-cursor-pixel{fill:var(--mpt-a2);filter:drop-shadow(0 0 3px var(--mpt-glow))}
-.mpt-cursor[data-interactive="true"] .mpt-cursor-arrow{transform:scale(1.06) rotate(-4deg);filter:drop-shadow(0 1px 2px rgba(0,0,0,.8)) drop-shadow(0 0 7px var(--mpt-glow))}
-.mpt-cursor[data-pressed="true"] .mpt-cursor-arrow{transform:scale(.96)}
-.mpt-root[data-motion="reduced"] .mpt-cursor-arrow{transition:none}
+.mpt-root[data-cursor-active="true"] :where(input,textarea,[contenteditable="true"]){cursor:text!important}
+.mpt-cursor-arrow{display:block;width:24px;height:24px;margin:0;padding:0;transform:none;transition:none;overflow:visible}
+.mpt-cursor-arrow path{filter:drop-shadow(0 2px 4px rgba(0,0,0,.42))}
+@media (hover:none),(pointer:coarse){
+.mpt-cursor{display:none!important}
+}
 
 .mpt-sky{position:sticky;top:0;height:var(--mpt-h);margin-bottom:calc(var(--mpt-h) * -1);z-index:0;overflow:hidden;background:radial-gradient(60% 50% at 50% 55%,#2a2b33,transparent 70%),radial-gradient(80% 60% at 80% 120%,#2b1b2b,transparent 70%),#050506}
 .mpt-canvas{position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity 1.2s ease}
@@ -2761,28 +2647,8 @@ const MPT_CSS = `
 .mpt-h1 .mpt-ptext{width:min(calc(var(--mpt-pxs) * var(--w)),calc(min(100cqi - 32px,1100px) * var(--w) / var(--wmax)))}
 .mpt-px{transform-box:fill-box;transform-origin:center;transition:fill .7s ease}
 .mpt-px.is-lit{fill:var(--mpt-a2);transition:fill .25s ease}
-.mpt-local-drafts{width:min(720px,100%);padding:12px 14px;border:1px solid rgba(255,255,255,.13);border-radius:14px;background:rgba(16,18,24,.72);color:#e6e8ef;font-size:12px}
-.mpt-local-drafts-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.mpt-local-drafts-head>span,.mpt-local-draft-open small{color:#aeb3c0;font-size:10px}
-.mpt-local-drafts-toggle,.mpt-local-draft-delete{color:#d9eaff;font:inherit}
-.mpt-local-drafts-toggle{font-weight:650}
-.mpt-local-drafts-list{display:grid;gap:6px;margin:10px 0 0;padding:0;list-style:none}
-.mpt-local-drafts-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid rgba(255,255,255,.08)}
-.mpt-local-draft-open{display:grid;gap:3px;min-width:0;text-align:left}
-.mpt-local-draft-open strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mpt-local-draft-delete{color:#ffaaaa}
-.mpt-local-drafts-error{margin:8px 0 0;color:#ffaaaa}
-.mpt-question-library{width:min(720px,100%);padding:12px 14px;border:1px solid rgba(255,255,255,.13);border-radius:14px;background:rgba(16,18,24,.72);color:#e6e8ef;font-size:12px}
-.mpt-question-library summary{cursor:pointer;font-weight:650;color:#d9eaff}
-.mpt-question-library>p{margin:8px 0;color:#aeb3c0;font-size:11px}
-.mpt-question-library label,.mpt-follow-up label{display:grid;gap:5px;margin:10px 0;color:#c9ccd5;font-size:13px}
-.mpt-question-library select,.mpt-question-library textarea,.mpt-follow-up select,.mpt-follow-up textarea{width:100%;padding:9px 10px;border:1px solid rgba(255,255,255,.16);border-radius:9px;background:#111216;color:#f3f3f6;font:inherit}
-.mpt-question-save{padding:7px 10px!important;border:1px solid rgba(255,255,255,.2)!important;border-radius:8px!important;background:rgba(255,255,255,.08)!important;color:#e6e8ef!important}
-.mpt-question-list{display:grid;gap:6px;margin:10px 0 0;padding:0;list-style:none}
-.mpt-question-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,.08);overflow-wrap:anywhere}
-.mpt-question-actions{display:flex;gap:8px;flex-shrink:0}
-.mpt-question-actions button{color:#d9eaff!important;font-size:10px!important}
-.mpt-question-actions button:last-child{color:#ffaaaa!important}
+.mpt-follow-up label{display:grid;gap:5px;margin:10px 0;color:#c9ccd5;font-size:13px}
+.mpt-follow-up select,.mpt-follow-up textarea{width:100%;padding:9px 10px;border:1px solid rgba(255,255,255,.16);border-radius:9px;background:#111216;color:#f3f3f6;font:inherit}
 
 .mpt-composer-wrap{width:min(720px,100%);display:flex;flex-direction:column;align-items:center;gap:14px}
 .mpt-composer{--mx:50%;--my:0%;position:relative;width:100%;border-radius:26px;padding:22px 18px 16px 24px;background:var(--mpt-glass);backdrop-filter:blur(26px) saturate(150%);-webkit-backdrop-filter:blur(26px) saturate(150%);box-shadow:inset 0 0 0 1px var(--mpt-line),inset 0 1px 0 rgba(255,255,255,.08),0 24px 70px rgba(0,0,0,.5);transition:box-shadow .35s ease}

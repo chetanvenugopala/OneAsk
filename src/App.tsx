@@ -38,14 +38,13 @@ function isBrief(value: unknown): value is Omit<MosaicBrief, "deliverables"> {
   return value.items.every(isBriefItem)
 }
 
-async function extractBrief({ prompt, model, signal, questionOverrides }: MosaicSubmit): Promise<MosaicBrief> {
+async function extractBrief({ prompt, model, signal }: MosaicSubmit): Promise<MosaicBrief> {
   const response = await fetch(`${API_BASE_URL}/api/public/briefs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       source_text: prompt,
       mode: model.toLowerCase().includes("fast") ? "fast" : "thorough",
-      question_overrides: questionOverrides || {},
     }),
     signal,
   })
