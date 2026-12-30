@@ -473,6 +473,7 @@ uniform float uPtrOn;
 uniform float uReactive;
 uniform float uRipple;
 uniform float uRippleOn;
+uniform vec2 uRipplePos;
 uniform vec3 uAccent;
 
 float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -499,11 +500,11 @@ vec3 mosaic(vec2 frag){
   if (uReactive > 0.5) {
     float cursorGlow = uPtrOn * 0.10 * exp(-24.0 * dot(p - uPtr, p - uPtr));
     L += cursorGlow;
-    vec2 rCenter = vec2(ax * 0.5, 0.36);
+    vec2 rCenter = uRipplePos;
     float rDist = length(p - rCenter);
-    float rRad = 0.08 + uRipple * 0.88;
+    float rRad = 0.06 + uRipple * 0.86;
     float rRing = exp(-pow((rDist - rRad) * 12.0, 2.0));
-    L += uRippleOn * rRing * 0.09;
+    L += uRippleOn * rRing * 0.11;
   }
   float n = fbm(p * 3.0 + vec2(t * 1.6, -t * 1.1));
   L *= 0.45 + n;
@@ -680,16 +681,18 @@ export default function MosaicPromptTemplate({
   const priceRefs = React.useRef([] as (HTMLSpanElement | null)[])
   const scrollerRef = React.useRef(null as HTMLElement | Window | null)
   const sheetRef = React.useRef(null as HTMLDivElement | null)
-  const mixRef = React.useRef({ a: 0, b: 0, ptr: [0.5, 0.5], ptrOn: 0, rippleAt: -1e9, dirty: true })
+  const mixRef = React.useRef({ a: 0, b: 0, ptr: [0.5, 0.5], ptrOn: 0, rippleAt: -1e9, ripplePos: null as [number, number] | null, dirty: true })
   const prevHeight = React.useRef(0)
   const buildTl = React.useRef(null as gsap.core.Timeline | null)
   const morphTimer = React.useRef(0)
+  const tapRippleTimer = React.useRef(0)
   const abortRef = React.useRef(null as AbortController | null)
   const submitControllerRef = React.useRef(null as AbortController | null)
   const currentDraftIdRef = React.useRef(null as string | null)
 
   const [prompt, setPrompt] = React.useState("")
   const [morphing, setMorphing] = React.useState(false)
+  const [tapRipple, setTapRipple] = React.useState(null as { x: number; y: number; key: number } | null)
   const [refined, setRefined] = React.useState(null as RefinedBrief | null)
   const [refineFailed, setRefineFailed] = React.useState(false)
   const [emptyError, setEmptyError] = React.useState(false)
@@ -1143,6 +1146,7 @@ export default function MosaicPromptTemplate({
 
   React.useEffect(() => () => {
     window.clearTimeout(morphTimer.current)
+    window.clearTimeout(tapRippleTimer.current)
     abortRef.current?.abort()
     submitControllerRef.current?.abort()
   }, [])
@@ -1174,7 +1178,7 @@ export default function MosaicPromptTemplate({
     }
   }, [phase, reduced])
 
-  // the placeholder types the example prompts out
+  // the placeholder types the example prompts out (pauses when tab hidden or hero off-screen)
   React.useEffect(() => {
     if (!prompts.length) return
     if (reduced) {
@@ -1185,7 +1189,11 @@ export default function MosaicPromptTemplate({
     let n = 0
     let back = false
     let id = 0
+    let heroVisible = true
+    let tabHidden = typeof document !== "undefined" ? document.hidden : false
     const tick = () => {
+      id = 0
+      if (tabHidden || !heroVisible) return
       const full = prompts[i % prompts.length]
       if (!back) {
         n++
@@ -1208,8 +1216,33 @@ export default function MosaicPromptTemplate({
         id = window.setTimeout(tick, 14)
       }
     }
+    const sync = () => {
+      if (tabHidden || !heroVisible) {
+        window.clearTimeout(id)
+        id = 0
+      } else if (!id) {
+        id = window.setTimeout(tick, 450)
+      }
+    }
+    const onVis = () => {
+      tabHidden = document.hidden
+      sync()
+    }
+    const heroEl = heroRef.current
+    const io = heroEl
+      ? new IntersectionObserver(([e]) => {
+          heroVisible = e.isIntersecting
+          sync()
+        })
+      : null
+    if (heroEl && io) io.observe(heroEl)
+    document.addEventListener("visibilitychange", onVis)
     id = window.setTimeout(tick, 900)
-    return () => window.clearTimeout(id)
+    return () => {
+      window.clearTimeout(id)
+      io?.disconnect()
+      document.removeEventListener("visibilitychange", onVis)
+    }
   }, [prompts, reduced])
 
   // model menu closes on outside press and Escape
@@ -1261,7 +1294,42 @@ export default function MosaicPromptTemplate({
     gsap.to(el, { rotateY: x * 7, rotateX: -y * 7, transformPerspective: 900, duration: 0.5, ease: "power3.out", overwrite: "auto" })
   }
   const untilt = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType !== "mouse") return
     gsap.to(e.currentTarget, { rotateY: 0, rotateX: 0, duration: 0.7, ease: "elastic.out(1,0.6)", overwrite: "auto" })
+  }
+
+  const pressCard = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === "mouse") return
+    sheen(e)
+    e.currentTarget.dataset.pressed = "true"
+  }
+
+  const releaseCard = (e: React.PointerEvent<HTMLElement>) => {
+    delete e.currentTarget.dataset.pressed
+  }
+
+  const onRootPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (reduced || e.pointerType === "mouse" || !e.isPrimary) return
+    const target = e.target instanceof Element ? e.target : null
+    if (target?.closest("button,a,input,textarea,select,label,form,details,summary,[role='button'],[role='slider'],[role='menu'],[role='radiogroup'],.mpt-composer,.mpt-plan,.mpt-feature,.mpt-sheet,.mpt-local-drafts,.mpt-question-library")) {
+      return
+    }
+    const root = rootRef.current
+    const sky = skyRef.current
+    if (sky) {
+      const sr = sky.getBoundingClientRect()
+      if (sr.height > 0) {
+        mixRef.current.ripplePos = [(e.clientX - sr.left) / sr.height, (sr.bottom - e.clientY) / sr.height]
+        mixRef.current.rippleAt = performance.now()
+        mixRef.current.dirty = true
+      }
+    }
+    if (root) {
+      const rr = root.getBoundingClientRect()
+      setTapRipple({ x: e.clientX - rr.left, y: e.clientY - rr.top, key: Date.now() + Math.random() })
+      window.clearTimeout(tapRippleTimer.current)
+      tapRippleTimer.current = window.setTimeout(() => setTapRipple(null), 580)
+    }
   }
 
   // the closed menu sheet is out of the tab order
@@ -1331,6 +1399,7 @@ export default function MosaicPromptTemplate({
       reactive: gl.getUniformLocation(prog, "uReactive"),
       ripple: gl.getUniformLocation(prog, "uRipple"),
       rippleOn: gl.getUniformLocation(prog, "uRippleOn"),
+      ripplePos: gl.getUniformLocation(prog, "uRipplePos"),
       accent: gl.getUniformLocation(prog, "uAccent"),
     }
     gl.uniform3f(U.accent, tone.gl[0], tone.gl[1], tone.gl[2])
@@ -1379,15 +1448,18 @@ export default function MosaicPromptTemplate({
           state.dirty = false
           ptrOn += (state.ptrOn - ptrOn) * 0.08
           const rAge = (now - state.rippleAt) / 1100
-          const rActive = UI_FEATURES.reactiveMosaic && !reduced && rAge >= 0 && rAge < 1
+          const rActive = !reduced && rAge >= 0 && rAge < 1 && (UI_FEATURES.reactiveMosaic || state.ripplePos !== null)
+          if (!rActive && state.ripplePos) state.ripplePos = null
+          const rPos = state.ripplePos || [(w / Math.max(1, h)) * 0.5, 0.36]
           gl.uniform2f(U.res, w, h)
           gl.uniform1f(U.time, reduced ? 12.0 : (now - t0) / 1000)
           gl.uniform1f(U.mix, state.a + state.b)
           gl.uniform2f(U.ptr, state.ptr[0], state.ptr[1])
           gl.uniform1f(U.ptrOn, reduced ? 0 : ptrOn)
-          gl.uniform1f(U.reactive, UI_FEATURES.reactiveMosaic && !reduced ? 1 : 0)
+          gl.uniform1f(U.reactive, (UI_FEATURES.reactiveMosaic || rActive) && !reduced ? 1 : 0)
           gl.uniform1f(U.ripple, rActive ? rAge : 0)
           gl.uniform1f(U.rippleOn, rActive ? Math.sin(rAge * Math.PI) * (1 - rAge) : 0)
+          gl.uniform2f(U.ripplePos, rPos[0], rPos[1])
           gl.drawArrays(gl.TRIANGLES, 0, 3)
         }
       }
@@ -1418,16 +1490,37 @@ export default function MosaicPromptTemplate({
     document.addEventListener("visibilitychange", onVis)
     startLoop()
 
-    const move = (e: PointerEvent) => {
+    let skyTouchId: number | null = null
+    const setSkyPtr = (e: PointerEvent) => {
       const r = sky.getBoundingClientRect()
+      if (r.height <= 0) return
       state.ptr = [(e.clientX - r.left) / r.height, (r.bottom - e.clientY) / r.height]
       state.ptrOn = 1
     }
+    const down = (e: PointerEvent) => {
+      if (e.pointerType === "mouse") return
+      skyTouchId = e.pointerId
+      setSkyPtr(e)
+    }
+    const move = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" && e.pointerId !== skyTouchId) return
+      setSkyPtr(e)
+    }
+    const lift = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" && (skyTouchId === null || e.pointerId === skyTouchId)) {
+        skyTouchId = null
+        state.ptrOn = 0
+      }
+    }
     const leave = () => {
+      skyTouchId = null
       state.ptrOn = 0
     }
-    root.addEventListener("pointermove", move)
+    root.addEventListener("pointerdown", down, { passive: true })
+    root.addEventListener("pointermove", move, { passive: true })
     root.addEventListener("pointerleave", leave)
+    window.addEventListener("pointerup", lift, { passive: true })
+    window.addEventListener("pointercancel", lift, { passive: true })
 
     return () => {
       disposed = true
@@ -1435,8 +1528,11 @@ export default function MosaicPromptTemplate({
       ro.disconnect()
       io.disconnect()
       document.removeEventListener("visibilitychange", onVis)
+      root.removeEventListener("pointerdown", down)
       root.removeEventListener("pointermove", move)
       root.removeEventListener("pointerleave", leave)
+      window.removeEventListener("pointerup", lift)
+      window.removeEventListener("pointercancel", lift)
       gl.deleteBuffer(buf)
       gl.deleteProgram(prog)
       gl.deleteShader(vs)
@@ -1707,14 +1803,22 @@ export default function MosaicPromptTemplate({
       }
 
       if (!R) {
-        // the headline's pixels step aside from the pointer (hover on mouse, tap on touch)
+        // pause GSAP background timelines cleanly when tab is hidden
+        const onGsapVis = () => {
+          if (document.hidden) gsap.globalTimeline.pause()
+          else gsap.globalTimeline.resume()
+        }
+        document.addEventListener("visibilitychange", onGsapVis)
+
+        // the headline's pixels step aside from the pointer (hover on mouse, tap & drag on touch)
         const svgs = q(".mpt-h1 .mpt-ptext") as unknown as SVGSVGElement[]
         const pts = svgs.map((svg) =>
           (Array.from(svg.querySelectorAll(".mpt-px")) as SVGRectElement[]).map((el) => ({ el, x: +(el.dataset.x || 0), y: +(el.dataset.y || 0), off: false })),
         )
         let pending = 0
         let last = { x: -1e4, y: -1e4 }
-        const RADIUS = 3.4
+        let touchId: number | null = null
+        const RADIUS = compact ? 2.8 : 3.4
         const repel = () => {
           pending = 0
           svgs.forEach((svg, si) => {
@@ -1727,41 +1831,68 @@ export default function MosaicPromptTemplate({
               const dy = p.y + 0.44 - uy
               const d = Math.hypot(dx, dy)
               if (d < RADIUS) {
-                const push = (1 - d / RADIUS) * 1.5
+                const push = (1 - d / RADIUS) * (compact ? 1.35 : 1.5)
                 const nx = d ? dx / d : 0
                 const ny = d ? dy / d : -1
                 p.off = true
-                gsap.to(p.el, { attr: { x: p.x + nx * push, y: p.y + ny * push }, duration: 0.35, ease: "power3.out", overwrite: "auto" })
+                gsap.to(p.el, {
+                  attr: { x: p.x + nx * push, y: p.y + ny * push },
+                  duration: compact ? 0.25 : 0.35,
+                  ease: compact ? "power2.out" : "power3.out",
+                  overwrite: "auto",
+                })
               } else if (p.off) {
                 p.off = false
-                gsap.to(p.el, { attr: { x: p.x, y: p.y }, duration: 0.9, ease: "elastic.out(1,0.45)", overwrite: "auto" })
+                gsap.to(p.el, {
+                  attr: { x: p.x, y: p.y },
+                  duration: compact ? 0.55 : 0.9,
+                  ease: compact ? "power3.out" : "elastic.out(1,0.45)",
+                  overwrite: "auto",
+                })
               }
             })
           })
         }
         const onMove = (e: PointerEvent) => {
-          if (e.pointerType !== "mouse") return
+          if (e.pointerType !== "mouse" && e.pointerId !== touchId) return
           last = { x: e.clientX, y: e.clientY }
           if (!pending) pending = requestAnimationFrame(repel)
         }
         const onDown = (e: PointerEvent) => {
           if (e.pointerType === "mouse") return
+          touchId = e.pointerId
           last = { x: e.clientX, y: e.clientY }
           if (!pending) pending = requestAnimationFrame(repel)
         }
-        const onLeave = () => {
+        const onLift = (e: PointerEvent) => {
+          if (e.pointerType === "mouse") return
+          if (touchId !== null && e.pointerId !== touchId) return
+          touchId = null
+          last = { x: -1e4, y: -1e4 }
+          if (!pending) pending = requestAnimationFrame(repel)
+        }
+        const onLeave = (e: PointerEvent) => {
+          if (e.pointerType !== "mouse") return
           last = { x: -1e4, y: -1e4 }
           if (!pending) pending = requestAnimationFrame(repel)
         }
         const h1 = q(".mpt-h1")[0] as HTMLElement | undefined
-        h1?.addEventListener("pointermove", onMove)
-        h1?.addEventListener("pointerdown", onDown)
+        h1?.addEventListener("pointermove", onMove, { passive: true })
+        h1?.addEventListener("pointerdown", onDown, { passive: true })
         h1?.addEventListener("pointerleave", onLeave)
+        h1?.addEventListener("pointercancel", onLift, { passive: true })
+        window.addEventListener("pointerup", onLift, { passive: true })
+        window.addEventListener("pointercancel", onLift, { passive: true })
         self.add(() => () => {
           cancelAnimationFrame(pending)
+          document.removeEventListener("visibilitychange", onGsapVis)
+          gsap.globalTimeline.resume()
           h1?.removeEventListener("pointermove", onMove)
           h1?.removeEventListener("pointerdown", onDown)
           h1?.removeEventListener("pointerleave", onLeave)
+          h1?.removeEventListener("pointercancel", onLift)
+          window.removeEventListener("pointerup", onLift)
+          window.removeEventListener("pointercancel", onLift)
         })
       }
     }, root)
@@ -1857,7 +1988,7 @@ export default function MosaicPromptTemplate({
   const ids = { h1: uid + "-h1", input: uid + "-input", menu: uid + "-menu", feat: uid + "-feat", price: uid + "-price", sheet: uid + "-sheet" }
 
   return (
-    <div ref={rootRef} className={"mpt-root" + (className ? " " + className : "")} style={rootStyle} data-motion={reduced ? "reduced" : "full"}>
+    <div ref={rootRef} className={"mpt-root" + (className ? " " + className : "")} style={rootStyle} data-motion={reduced ? "reduced" : "full"} onPointerDown={onRootPointerDown}>
       <style>{MPT_CSS}</style>
 
       <div ref={cursorRef} className="mpt-cursor" aria-hidden="true">
@@ -1874,6 +2005,14 @@ export default function MosaicPromptTemplate({
       <div ref={skyRef} className="mpt-sky" aria-hidden="true">
         <div className="mpt-grain" />
       </div>
+      {tapRipple && !reduced && (
+        <span
+          key={tapRipple.key}
+          className="mpt-tap-ripple"
+          style={{ left: tapRipple.x + "px", top: tapRipple.y + "px" }}
+          aria-hidden="true"
+        />
+      )}
 
       <header ref={headerRef} className="mpt-header">
         <div className="mpt-bar">
@@ -2001,16 +2140,24 @@ export default function MosaicPromptTemplate({
               data-nudge={nudge ? "true" : "false"}
               onSubmit={submit}
               onPointerMove={sheen}
+              onPointerDown={pressCard}
+              onPointerUp={releaseCard}
+              onPointerCancel={releaseCard}
+              onPointerLeave={releaseCard}
               aria-label="Describe your project"
             >
               <span className="mpt-sheen" aria-hidden="true" />
-              {UI_FEATURES.pixelMorph && morphing && (
-                <span className="mpt-morph" aria-hidden="true">
-                  {Array.from({ length: 48 }).map((_, i) => {
-                    const col = i % 16
-                    const row = Math.floor(i / 16)
+              {UI_FEATURES.pixelMorph && morphing && (() => {
+                const mobileMorph = typeof window !== "undefined" && (window.innerWidth <= 760 || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches))
+                const cols = mobileMorph ? 8 : 16
+                const count = cols * 3
+                return (
+                <span className="mpt-morph" data-compact={mobileMorph ? "true" : undefined} aria-hidden="true">
+                  {Array.from({ length: count }).map((_, i) => {
+                    const col = i % cols
+                    const row = Math.floor(i / cols)
                     const seed = (i * 37 + 13) % 100
-                    const dx = ((col - 7.5) * 3.5 + (seed % 11) - 5).toFixed(1)
+                    const dx = ((col - (cols - 1) / 2) * (mobileMorph ? 5.5 : 3.5) + (seed % 11) - 5).toFixed(1)
                     const dy = ((row - 1) * 14 + ((seed * 7) % 15) - 7).toFixed(1)
                     const delay = ((col * 12 + row * 24) % 140)
                     return (
@@ -2026,7 +2173,8 @@ export default function MosaicPromptTemplate({
                     )
                   })}
                 </span>
-              )}
+                )
+              })()}
               {phase === "idle" && (
                 <>
                   <div className="mpt-field mpt-enter">
@@ -2456,7 +2604,10 @@ export default function MosaicPromptTemplate({
                   className="mpt-plan mpt-glass"
                   data-featured={p.featured ? "true" : undefined}
                   onPointerMove={tilt}
-                  onPointerLeave={untilt}
+                  onPointerDown={pressCard}
+                  onPointerUp={releaseCard}
+                  onPointerCancel={releaseCard}
+                  onPointerLeave={(e) => { untilt(e); releaseCard(e) }}
                 >
                   <div className="mpt-plan-head">
                     <h3>{p.name}</h3>
@@ -2512,7 +2663,7 @@ export default function MosaicPromptTemplate({
             </div>
             <ul className="mpt-features-grid">
               {features.map((f, i) => (
-                <li key={f.title} className="mpt-feature mpt-glass" onPointerMove={tilt} onPointerLeave={untilt}>
+                <li key={f.title} className="mpt-feature mpt-glass" onPointerMove={tilt} onPointerDown={pressCard} onPointerUp={releaseCard} onPointerCancel={releaseCard} onPointerLeave={(e) => { untilt(e); releaseCard(e) }}>
                   <span className="mpt-feature-num" aria-hidden="true">
                     {String(i + 1).padStart(2, "0")}
                   </span>
@@ -2589,15 +2740,16 @@ const MPT_CSS = `
 .mpt-header.is-scrolled .mpt-bar{background:rgba(8,8,10,.94);backdrop-filter:blur(18px) saturate(140%);-webkit-backdrop-filter:blur(18px) saturate(140%);box-shadow:0 1px 0 var(--mpt-line)}
 .mpt-brand{display:inline-flex;align-items:center;gap:11px;font-size:18px;font-weight:600;letter-spacing:-.015em}
 .mpt-mark{width:32px;height:32px;transition:transform .5s cubic-bezier(.16,1,.3,1)}
-.mpt-brand:hover .mpt-mark{transform:rotate(-8deg) scale(1.06)}
+.mpt-brand:active .mpt-mark{transform:rotate(-8deg) scale(.98)}
 .mpt-links{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;gap:6px;padding:4px;border-radius:14px}
 .mpt-pill{position:absolute;left:0;top:4px;height:calc(100% - 8px);border-radius:10px;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);transition:transform .55s cubic-bezier(.16,1,.3,1),width .55s cubic-bezier(.16,1,.3,1),opacity .3s ease;pointer-events:none}
-.mpt-link{position:relative;padding:8px 16px;font-size:16px;color:rgba(245,245,246,.86);border-radius:10px;transition:color .2s}
-.mpt-link:hover,.mpt-link[aria-current="true"]{color:#fff}
+.mpt-link{position:relative;padding:8px 16px;font-size:16px;color:rgba(245,245,246,.86);border-radius:10px;transition:color .2s,transform var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-link[aria-current="true"],.mpt-link:active{color:#fff}
+.mpt-link:active{transform:scale(.96)}
 .mpt-cta{display:grid;place-items:center;height:42px;padding:0 20px;border-radius:12px;font-size:15px;font-weight:550;letter-spacing:-.01em;background:linear-gradient(180deg,#3d3d41,#1c1c20);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),inset 0 0 0 1px rgba(255,255,255,.06),0 6px 18px rgba(0,0,0,.35);transition:filter .2s,transform .2s}
-.mpt-cta:hover{filter:brightness(1.18)}
-.mpt-cta:active{transform:translateY(1px)}
-.mpt-burger{display:none;width:40px;height:40px;border-radius:12px;background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);place-items:center;align-content:center;gap:5px}
+.mpt-cta:active{filter:brightness(1.18);transform:translateY(1px) scale(.98)}
+.mpt-burger{display:none;width:40px;height:40px;border-radius:12px;background:rgba(255,255,255,.08);box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);place-items:center;align-content:center;gap:5px;transition:background var(--mpt-dur-fast) var(--mpt-ease),transform var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-burger:active{background:rgba(255,255,255,.16);transform:scale(.95)}
 .mpt-burger span{display:block;width:16px;height:1.6px;border-radius:2px;background:#fff;transition:transform .35s cubic-bezier(.16,1,.3,1)}
 .mpt-burger[aria-expanded="true"] span:first-child{transform:translateY(3.3px) rotate(45deg)}
 .mpt-burger[aria-expanded="true"] span:last-child{transform:translateY(-3.3px) rotate(-45deg)}
@@ -2649,19 +2801,19 @@ const MPT_CSS = `
 .mpt-file span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .mpt-file .mpt-picon{width:11px;height:11px;fill:var(--mpt-a2)}
 .mpt-file button{width:18px;height:18px;border-radius:6px;font-size:11px;color:#9a9aa2;display:grid;place-items:center}
-.mpt-file button:hover{background:rgba(255,255,255,.1);color:#fff}
+.mpt-file button:active{background:rgba(255,255,255,.1);color:#fff}
 .mpt-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px}
 .mpt-chips{display:flex;flex-wrap:wrap;gap:6px}
 .mpt-chip{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px 0 9px;border-radius:10px;font-size:12.5px;font-weight:500;color:#9d9da4;background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.04));box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);transition:color .2s,background .2s,box-shadow .2s,transform .2s}
 .mpt-chip .mpt-picon{width:12px;height:12px;fill:currentColor}
-.mpt-chip:hover{color:#d4d4d8;background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.07))}
 .mpt-chip[aria-checked="true"]{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.08));box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}
 .mpt-chip[aria-checked="true"] .mpt-picon{fill:var(--mpt-a2)}
-.mpt-chip:active{transform:scale(.96)}
+.mpt-chip:active{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.08));transform:scale(.96)}
 .mpt-right{display:flex;align-items:center;gap:6px;flex:none}
 .mpt-model-wrap{position:relative}
-.mpt-model{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 10px;border-radius:10px;font-size:12.5px;color:#a3a3aa;transition:background .2s,color .2s}
-.mpt-model:hover,.mpt-model[aria-expanded="true"]{background:rgba(255,255,255,.07);color:#fff}
+.mpt-model{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 10px;border-radius:10px;font-size:12.5px;color:#a3a3aa;transition:background .2s,color .2s,transform var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-model[aria-expanded="true"],.mpt-model:active{background:rgba(255,255,255,.09);color:#fff}
+.mpt-model:active{transform:scale(.97)}
 .mpt-model .mpt-picon{width:11px;height:11px;fill:var(--mpt-a2)}
 .mpt-chev{width:9px;height:6px;transition:transform .3s}
 .mpt-model[aria-expanded="true"] .mpt-chev{transform:rotate(180deg)}
@@ -2669,25 +2821,23 @@ const MPT_CSS = `
 @keyframes mpt-pop{from{opacity:0;transform:translateY(6px) scale(.96)}}
 .mpt-menu-item{display:flex;width:100%;align-items:baseline;justify-content:space-between;gap:16px;padding:9px 10px;border-radius:9px;font-size:13.5px;text-align:left}
 .mpt-menu-item small{font-size:11.5px;color:#7d7d85}
-.mpt-menu-item:hover,.mpt-menu-item:focus-visible{background:rgba(255,255,255,.08)}
+.mpt-menu-item:focus-visible,.mpt-menu-item:active{background:rgba(255,255,255,.08)}
 .mpt-menu-item[aria-checked="true"] span{color:var(--mpt-a2)}
-.mpt-attach{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:#a6a6ad;transition:background .2s,color .2s}
+.mpt-attach{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:#a6a6ad;transition:background .2s,color .2s,transform var(--mpt-dur-fast) var(--mpt-ease)}
 .mpt-attach svg{width:19px;height:19px}
-.mpt-attach:hover{color:#fff;background:rgba(255,255,255,.07)}
+.mpt-attach:active{color:#fff;background:rgba(255,255,255,.09);transform:scale(.94)}
 .mpt-send{position:relative;width:38px;height:38px;margin-left:4px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(160deg,var(--mpt-a1),var(--mpt-a2) 48%,var(--mpt-a3));box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 16px var(--mpt-glow);transition:transform .3s cubic-bezier(.16,1,.3,1),filter .2s,opacity .3s}
 .mpt-send .mpt-picon{width:14px;height:14px;fill:var(--mpt-ink)}
 .mpt-send[data-ready="false"]{filter:saturate(.35) brightness(.8)}
 .mpt-send[data-ready="true"]{animation:mpt-ready 2.4s ease-in-out infinite}
 @keyframes mpt-ready{50%{box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 4px 26px var(--mpt-glow),0 0 0 6px rgba(255,255,255,.04)}}
-.mpt-send:hover{transform:scale(1.07)}
-.mpt-send:active{transform:scale(.94)}
+.mpt-send:active{filter:brightness(1.08);transform:scale(.93)}
 .mpt-hint{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;background:rgba(8,8,12,.58);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);font-size:12px;color:#d6d6de;letter-spacing:.01em;text-shadow:0 1px 6px rgba(0,0,0,.7)}
 .mpt-hint kbd{font:inherit;font-size:11px;padding:1px 6px;border-radius:5px;background:rgba(28,28,34,.85);box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);color:#f2f2f7}
 .mpt-error{max-width:100%;font-size:13px;color:#ffb4a8;text-align:center}
 .mpt-missing-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:7px;width:100%;animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
 .mpt-missing-chip{display:inline-flex;align-items:center;height:28px;padding:0 11px;border-radius:999px;font-size:12px;font-weight:500;color:#d8d8e0;background:rgba(32,32,36,.52);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(214,228,255,.16),0 4px 14px rgba(0,0,0,.28);transition:color var(--mpt-dur-fast) var(--mpt-ease),background var(--mpt-dur-fast) var(--mpt-ease),box-shadow var(--mpt-dur-fast) var(--mpt-ease),transform var(--mpt-dur-fast) var(--mpt-ease)}
-.mpt-missing-chip:hover{color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(169,220,255,.45),0 6px 18px rgba(0,0,0,.32)}
-.mpt-missing-chip:active{transform:scale(.96)}
+.mpt-missing-chip:active{color:#fff;background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1px rgba(169,220,255,.45),0 6px 18px rgba(0,0,0,.32);transform:scale(.96)}
 .mpt-meter{display:inline-flex;align-items:center;gap:10px;padding:5px 11px;border-radius:999px;background:rgba(20,20,24,.46);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);box-shadow:inset 0 0 0 1px rgba(214,228,255,.12);font-size:11.5px;font-weight:550;letter-spacing:.02em;color:var(--mpt-mute);text-shadow:0 1px 6px rgba(0,0,0,.6);animation:mpt-ui-in var(--mpt-dur-mid) var(--mpt-ease) both}
 .mpt-meter-bar{display:inline-flex;align-items:center;gap:4px}
 .mpt-meter-bar i{display:block;width:20px;height:5px;border-radius:1.5px;background:rgba(255,255,255,.14);transition:background-color var(--mpt-dur-mid) var(--mpt-ease),box-shadow var(--mpt-dur-mid) var(--mpt-ease),transform var(--mpt-dur-mid) var(--mpt-ease)}
@@ -2698,6 +2848,9 @@ const MPT_CSS = `
 .mpt-meter[data-level="clear"] .mpt-meter-bar i[data-filled="true"]{background:var(--mpt-a1);box-shadow:0 0 10px var(--mpt-glow)}
 .mpt-meter[data-level="clear"] .mpt-meter-label{color:#fff}
 .mpt-morph{position:absolute;inset:18px 20px 18px 22px;max-height:68px;display:grid;grid-template-columns:repeat(16,minmax(0,1fr));grid-template-rows:repeat(3,1fr);gap:5px;pointer-events:none;z-index:4;overflow:hidden;contain:layout paint;backface-visibility:hidden}
+.mpt-morph[data-compact="true"]{grid-template-columns:repeat(8,minmax(0,1fr));gap:6px}
+.mpt-tap-ripple{position:absolute;width:88px;height:88px;margin:-44px 0 0 -44px;border-radius:50%;pointer-events:none;z-index:2;background:radial-gradient(circle,rgba(169,220,255,.22),rgba(169,220,255,.06) 55%,transparent 72%);box-shadow:inset 0 0 0 1px rgba(169,220,255,.28);animation:mpt-tap-ring .55s var(--mpt-ease) forwards}
+@keyframes mpt-tap-ring{0%{opacity:.9;transform:scale(.2)}100%{opacity:0;transform:scale(1.15)}}
 .mpt-morph i{display:block;border-radius:3px;background:rgba(169,220,255,.5);opacity:0;will-change:transform,opacity;backface-visibility:hidden;animation:mpt-morph-burst var(--mpt-dur-morph) var(--mpt-ease) var(--dl,0ms) both}
 .mpt-morph i[data-tone="0"]{background:rgba(232,246,255,.68)}
 .mpt-morph i[data-tone="1"]{background:rgba(169,220,255,.56)}
@@ -2724,10 +2877,9 @@ const MPT_CSS = `
 .mpt-build-foot{display:flex;justify-content:flex-end}
 .mpt-ghost,.mpt-solid{display:inline-grid;place-items:center;height:38px;padding:0 16px;border-radius:11px;font-size:14px;font-weight:550;letter-spacing:-.005em;transition:background .2s,filter .2s,transform .2s}
 .mpt-ghost{background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
-.mpt-ghost:hover{background:rgba(255,255,255,.13)}
 .mpt-solid{color:var(--mpt-ink);background:linear-gradient(160deg,var(--mpt-a1),var(--mpt-a2) 55%,var(--mpt-a3));box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 6px 20px var(--mpt-glow)}
-.mpt-solid:hover{filter:brightness(1.06)}
-.mpt-ghost:active,.mpt-solid:active{transform:translateY(1px)}
+.mpt-ghost:active{background:rgba(255,255,255,.15);transform:translateY(1px) scale(.98)}
+.mpt-solid:active{filter:brightness(1.08);transform:translateY(1px) scale(.98)}
 
 .mpt-done{display:grid;grid-template-columns:1fr auto;gap:22px;align-items:center}
 .mpt-done-refined{grid-template-columns:minmax(0,1fr)}
@@ -2799,9 +2951,9 @@ const MPT_CSS = `
 .mpt-device-tabs i{width:10px;height:10px;border-radius:3px;background:rgba(255,255,255,.18)}
 .mpt-device-tabs i:first-child{background:var(--mpt-a2)}
 
-.mpt-cue{position:absolute;left:50%;bottom:26px;width:40px;height:40px;margin-left:-20px;border-radius:12px;display:grid;place-items:center;color:rgba(255,255,255,.7);transition:color .2s,background .2s}
+.mpt-cue{position:absolute;left:50%;bottom:26px;width:40px;height:40px;margin-left:-20px;border-radius:12px;display:grid;place-items:center;color:rgba(255,255,255,.7);transition:color .2s,background .2s,transform var(--mpt-dur-fast) var(--mpt-ease)}
 .mpt-cue .mpt-picon{width:14px;height:14px;fill:currentColor;animation:mpt-bob 2s cubic-bezier(.45,0,.55,1) infinite}
-.mpt-cue:hover{color:#fff;background:rgba(255,255,255,.06)}
+.mpt-cue:active{color:#fff;background:rgba(255,255,255,.1);transform:scale(.94)}
 @keyframes mpt-bob{50%{transform:translateY(5px)}}
 
 .mpt-section{position:relative;z-index:1;padding:clamp(96px,16svh,170px) clamp(16px,4vw,40px)}
@@ -2814,7 +2966,9 @@ const MPT_CSS = `
 .mpt-sec-title{width:min(calc(var(--mpt-pxs) * .8 * var(--w)),100cqi)}
 .mpt-lede{max-width:54ch;font-size:clamp(15px,1.25vw,17px);color:#c4c4cb;text-shadow:0 1px 12px rgba(0,0,0,.5)}
 
-.mpt-glass{--mx:50%;--my:50%;position:relative;border-radius:22px;background:radial-gradient(360px circle at var(--mx) var(--my),rgba(255,255,255,.09),transparent 60%),linear-gradient(180deg,rgba(255,255,255,.075),rgba(255,255,255,.03)),rgba(12,12,16,.46);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),inset 0 1px 0 rgba(255,255,255,.12),0 20px 50px rgba(0,0,0,.28);transform-style:preserve-3d;will-change:transform}
+.mpt-glass{--mx:50%;--my:50%;position:relative;border-radius:22px;background:radial-gradient(360px circle at var(--mx) var(--my),rgba(255,255,255,.09),transparent 60%),linear-gradient(180deg,rgba(255,255,255,.075),rgba(255,255,255,.03)),rgba(12,12,16,.46);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),inset 0 1px 0 rgba(255,255,255,.12),0 20px 50px rgba(0,0,0,.28);transform-style:preserve-3d;will-change:transform;transition:transform var(--mpt-dur-fast) var(--mpt-ease),box-shadow var(--mpt-dur-fast) var(--mpt-ease)}
+.mpt-glass[data-pressed="true"]{transform:scale(.986);box-shadow:inset 0 0 0 1px rgba(214,228,255,.24),inset 0 1px 0 rgba(255,255,255,.2),0 14px 36px rgba(0,0,0,.38)}
+.mpt-composer[data-pressed="true"]{box-shadow:inset 0 0 0 1px rgba(214,228,255,.24),inset 0 1px 0 rgba(255,255,255,.14),0 20px 60px rgba(0,0,0,.55)}
 .mpt-features-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .mpt-feature{padding:26px 24px 28px;display:flex;flex-direction:column;gap:10px;min-height:220px}
 .mpt-feature h3{font-size:18px;font-weight:600;letter-spacing:-.015em;margin-top:10px}
@@ -2822,7 +2976,7 @@ const MPT_CSS = `
 .mpt-feature-num{position:absolute;top:22px;right:22px;font-size:12px;font-variant-numeric:tabular-nums;color:rgba(255,255,255,.32);letter-spacing:.06em}
 .mpt-feature-icon{width:46px;height:46px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(160deg,rgba(255,255,255,.16),rgba(255,255,255,.04));box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),inset 0 1px 0 rgba(255,255,255,.2)}
 .mpt-feature-icon .mpt-picon{width:20px;height:20px;fill:#fff;transition:fill .3s,transform .5s cubic-bezier(.16,1,.3,1)}
-.mpt-feature:hover .mpt-feature-icon .mpt-picon{fill:var(--mpt-a2);transform:scale(1.12)}
+.mpt-feature[data-pressed="true"] .mpt-feature-icon .mpt-picon{fill:var(--mpt-a2);transform:scale(1.12)}
 
 .mpt-cycle{position:relative;display:inline-grid;grid-template-columns:1fr 1fr;padding:4px;border-radius:13px;background:rgba(255,255,255,.06);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 .mpt-cycle button{position:relative;z-index:1;height:34px;padding:0 16px;border-radius:9px;font-size:13.5px;font-weight:550;color:#a6a6ad;transition:color .3s}
@@ -2854,7 +3008,25 @@ const MPT_CSS = `
 .mpt-mark-sm{width:22px;height:22px}
 .mpt-foot-links{display:flex;gap:20px}
 .mpt-foot-links button{color:var(--mpt-mute);transition:color .2s}
+.mpt-foot-links button:active{color:#fff}
+
+@media (hover:hover) and (pointer:fine){
+.mpt-brand:hover .mpt-mark{transform:rotate(-8deg) scale(1.06)}
+.mpt-link:hover{color:#fff}
+.mpt-cta:hover{filter:brightness(1.18)}
+.mpt-file button:hover{background:rgba(255,255,255,.1);color:#fff}
+.mpt-chip:hover{color:#d4d4d8;background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.07))}
+.mpt-model:hover{background:rgba(255,255,255,.07);color:#fff}
+.mpt-menu-item:hover{background:rgba(255,255,255,.08)}
+.mpt-attach:hover{color:#fff;background:rgba(255,255,255,.07)}
+.mpt-send:hover{transform:scale(1.07)}
+.mpt-missing-chip:hover{color:#fff;background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1px rgba(169,220,255,.45),0 6px 18px rgba(0,0,0,.32)}
+.mpt-ghost:hover{background:rgba(255,255,255,.13)}
+.mpt-solid:hover{filter:brightness(1.06)}
+.mpt-cue:hover{color:#fff;background:rgba(255,255,255,.06)}
+.mpt-feature:hover .mpt-feature-icon .mpt-picon{fill:var(--mpt-a2);transform:scale(1.12)}
 .mpt-foot-links button:hover{color:#fff}
+}
 
 @media (max-width:980px){
 .mpt-features-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
