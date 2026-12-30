@@ -31,12 +31,17 @@ npm run backend
 
 The API defaults to `http://127.0.0.1:8000`; SQLite data is stored at `backend/data/oneask.sqlite3`. The server binds to loopback unless `HOST` is explicitly changed. For the backend test suite, run `npm run test:backend`.
 
+### Production database
+
+Vercel functions do not share persistent files, so do not use the default SQLite database for production. Create a managed PostgreSQL database (for example, Neon), then set `ONEASK_DATABASE_URL` in the Vercel project's Production and Preview environments to its connection URL. The Ruby API will use PostgreSQL when this variable is present; local development and tests continue to use SQLite. The database must allow SSL connections from Vercel and the URL must remain a server-only secret.
+
 ### Environment variables
 
 | Name | Default | Description |
 |---|---|---|
 | `ONEASK_ADMIN_TOKEN` | Required | Shared Bearer token for developer routes; must be at least 32 bytes. Server startup fails if absent or too short. |
 | `ONEASK_DB_PATH` | `backend/data/oneask.sqlite3` | SQLite database file. |
+| `ONEASK_DATABASE_URL` | Unset | Optional PostgreSQL connection URL. Set this to a durable managed database for Vercel deployments; it takes precedence over SQLite. |
 | `ONEASK_PUBLIC_APP_URL` | Empty | Frontend URL used to construct `client_url` when a link is created. |
 | `ONEASK_ALLOWED_ORIGIN` | `http://localhost:5173` | Allowed CORS origin. `http://127.0.0.1:5173` is also allowed for local development. |
 | `ONEASK_REFINE_TIMEOUT_SECONDS` | `25` | Upstream read timeout for AI refinement. |

@@ -5,6 +5,7 @@ require "tmpdir"
 require "webrick"
 require_relative "../backend/oneask"
 require_relative "../backend/http_server"
+require_relative "../backend/postgres_database"
 require_relative "../backend/vercel_handler"
 
 class OneAskBackendTest < Minitest::Test
@@ -106,6 +107,25 @@ class OneAskBackendTest < Minitest::Test
     assert_equal 1, db.get_first_value("SELECT COUNT(*) FROM briefs WHERE id = ?", [brief.fetch("id")])
   ensure
     db&.close
+  end
+
+  def test_postgres_adapter_converts_sqlite_placeholders_to_bound_parameters
+    connection = Class.new do
+      attr_reader :statement, :params
+
+      def exec_params(statement, params)
+        @statement = statement
+        @params = params
+        [{ "value" => "stored" }]
+      end
+    end.new
+    db = OneAsk::PostgresDatabase.new(connection: connection)
+
+    result = db.execute("SELECT value FROM items WHERE id = ? AND label = ?", ["brief-1", "client"])
+
+    assert_equal "SELECT value FROM items WHERE id = $1 AND label = $2", connection.statement
+    assert_equal ["brief-1", "client"], connection.params
+    assert_equal "stored", result.first.fetch("value")
   end
 
   def test_vercel_handler_adapts_requests_to_the_public_brief_api

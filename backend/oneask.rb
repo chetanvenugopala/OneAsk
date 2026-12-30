@@ -122,12 +122,13 @@ module OneAsk
       @db_path = db_path
       @admin_token = admin_token
       @public_app_url = public_app_url.to_s.sub(%r{/\z}, "")
+      @database_url = ENV["ONEASK_DATABASE_URL"].to_s
       @extractor = extractor || method(:extract_facts)
       @refiner = refiner || method(:refine_prompt_with_llm)
       @rate_limiter = rate_limiter || RateLimiter.new
       @public_brief_submissions = {}
       @public_brief_submissions_mutex = Mutex.new
-      FileUtils.mkdir_p(File.dirname(@db_path), mode: 0o700)
+      FileUtils.mkdir_p(File.dirname(@db_path), mode: 0o700) if @database_url.empty?
       migrate
     end
 
@@ -286,10 +287,15 @@ module OneAsk
     end
 
     def with_db
-      db = SQLite3::Database.new(@db_path)
+      db = if @database_url.empty?
+        SQLite3::Database.new(@db_path)
+      else
+        require_relative "postgres_database"
+        PostgresDatabase.new(@database_url)
+      end
       db.results_as_hash = true
       db.busy_timeout = 5_000
-      db.execute("PRAGMA foreign_keys = ON")
+      db.execute("PRAGMA foreign_keys = ON") if db.is_a?(SQLite3::Database)
       yield db
     ensure
       db.close if db
@@ -297,103 +303,129 @@ module OneAsk
 
     def migrate
       with_db do |db|
-        version = db.get_first_value("PRAGMA user_version").to_i
-        next if version >= 2
+        migration = lambda do
+          db.execute_batch(<<~SQL) if db.respond_to?(:schema_version)
+            CREATE TABLE IF NOT EXISTS oneask_schema_version (version INTEGER NOT NULL);
+            INSERT INTO oneask_schema_version(version)
+              SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM oneask_schema_version);
+          SQL
+          db.transaction(:exclusive)
+          version = db.respond_to?(:schema_version) ? db.schema_version : db.get_first_value("PRAGMA user_version").to_i
 
-        db.transaction(:exclusive)
-        db.execute_batch(<<~SQL)
-          CREATE TABLE IF NOT EXISTS briefs (
-            id TEXT PRIMARY KEY,
-            source_text TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            approved_at TEXT
-          );
-          CREATE TABLE IF NOT EXISTS brief_items (
-            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-            key TEXT NOT NULL,
-            label TEXT NOT NULL,
-            question TEXT NOT NULL,
-            choices_json TEXT NOT NULL,
-            rank INTEGER NOT NULL,
-            status TEXT NOT NULL CHECK(status IN ('confirmed', 'missing', 'assumption')),
-            value TEXT,
-            evidence_quote TEXT,
-            approved INTEGER NOT NULL DEFAULT 0,
-            reviewed INTEGER NOT NULL DEFAULT 0,
-            PRIMARY KEY (brief_id, key)
-          );
-          CREATE TABLE IF NOT EXISTS share_links (
-            brief_id TEXT PRIMARY KEY REFERENCES briefs(id) ON DELETE CASCADE,
-            token_hash TEXT NOT NULL UNIQUE,
-            active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS answers (
-            id TEXT PRIMARY KEY,
-            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-            item_key TEXT NOT NULL,
-            answer TEXT NOT NULL,
-            not_sure INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS deliverables (
-            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-            key TEXT NOT NULL,
-            title TEXT NOT NULL,
-            done INTEGER NOT NULL DEFAULT 0,
-            position INTEGER NOT NULL,
-            PRIMARY KEY (brief_id, key)
-          );
-          CREATE TABLE IF NOT EXISTS follow_ups (
-            id TEXT PRIMARY KEY,
-            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-            item_key TEXT NOT NULL,
-            draft TEXT NOT NULL,
-            created_at TEXT NOT NULL
-          );
-          CREATE TABLE IF NOT EXISTS question_prompts (
-            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-            item_key TEXT NOT NULL,
-            first_shown_at TEXT,
-            follow_up_created_at TEXT,
-            PRIMARY KEY (brief_id, item_key)
-          );
-          CREATE TABLE IF NOT EXISTS brief_versions (
-            id TEXT PRIMARY KEY,
-            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-            version_number INTEGER NOT NULL,
-            action TEXT NOT NULL,
-            actor TEXT NOT NULL,
-            item_key TEXT,
-            created_at TEXT NOT NULL,
-            before_json TEXT,
-            after_json TEXT NOT NULL,
-            UNIQUE (brief_id, version_number)
-          );
-        SQL
-        brief_columns = db.execute("PRAGMA table_info(briefs)").map { |column| column["name"] }
-        db.execute("ALTER TABLE briefs ADD COLUMN approved_at TEXT") unless brief_columns.include?("approved_at")
-        item_columns = db.execute("PRAGMA table_info(brief_items)").map { |column| column["name"] }
-        db.execute("ALTER TABLE brief_items ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0") unless item_columns.include?("reviewed")
-        db.execute_batch(<<~SQL)
-          CREATE INDEX IF NOT EXISTS idx_brief_items_status_approval
-            ON brief_items(brief_id, status, approved);
-          CREATE INDEX IF NOT EXISTS idx_brief_items_reviewed
-            ON brief_items(brief_id, reviewed);
-          CREATE INDEX IF NOT EXISTS idx_answers_evidence
-            ON answers(brief_id, item_key, answer, not_sure);
-          CREATE INDEX IF NOT EXISTS idx_follow_ups_brief_created
-            ON follow_ups(brief_id, created_at DESC);
-          CREATE INDEX IF NOT EXISTS idx_question_prompts_due
-            ON question_prompts(first_shown_at, follow_up_created_at, item_key);
-          CREATE INDEX IF NOT EXISTS idx_brief_versions_brief_number
-            ON brief_versions(brief_id, version_number);
-          PRAGMA user_version = 2;
-        SQL
-        db.commit
+          if version < 2
+            db.execute_batch(<<~SQL)
+              CREATE TABLE IF NOT EXISTS briefs (
+                id TEXT PRIMARY KEY,
+                source_text TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                approved_at TEXT
+              );
+              CREATE TABLE IF NOT EXISTS brief_items (
+                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+                key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                question TEXT NOT NULL,
+                choices_json TEXT NOT NULL,
+                rank INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('confirmed', 'missing', 'assumption')),
+                value TEXT,
+                evidence_quote TEXT,
+                approved INTEGER NOT NULL DEFAULT 0,
+                reviewed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (brief_id, key)
+              );
+              CREATE TABLE IF NOT EXISTS share_links (
+                brief_id TEXT PRIMARY KEY REFERENCES briefs(id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+              );
+              CREATE TABLE IF NOT EXISTS answers (
+                id TEXT PRIMARY KEY,
+                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+                item_key TEXT NOT NULL,
+                answer TEXT NOT NULL,
+                not_sure INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+              );
+              CREATE TABLE IF NOT EXISTS deliverables (
+                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+                key TEXT NOT NULL,
+                title TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                position INTEGER NOT NULL,
+                PRIMARY KEY (brief_id, key)
+              );
+              CREATE TABLE IF NOT EXISTS follow_ups (
+                id TEXT PRIMARY KEY,
+                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+                item_key TEXT NOT NULL,
+                draft TEXT NOT NULL,
+                created_at TEXT NOT NULL
+              );
+              CREATE TABLE IF NOT EXISTS question_prompts (
+                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+                item_key TEXT NOT NULL,
+                first_shown_at TEXT,
+                follow_up_created_at TEXT,
+                PRIMARY KEY (brief_id, item_key)
+              );
+              CREATE TABLE IF NOT EXISTS brief_versions (
+                id TEXT PRIMARY KEY,
+                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+                version_number INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                item_key TEXT,
+                created_at TEXT NOT NULL,
+                before_json TEXT,
+                after_json TEXT NOT NULL,
+                UNIQUE (brief_id, version_number)
+              );
+            SQL
+            brief_columns = if db.respond_to?(:table_columns)
+              db.table_columns("briefs")
+            else
+              db.execute("PRAGMA table_info(briefs)").map { |column| column["name"] }
+            end
+            db.execute("ALTER TABLE briefs ADD COLUMN approved_at TEXT") unless brief_columns.include?("approved_at")
+            item_columns = if db.respond_to?(:table_columns)
+              db.table_columns("brief_items")
+            else
+              db.execute("PRAGMA table_info(brief_items)").map { |column| column["name"] }
+            end
+            db.execute("ALTER TABLE brief_items ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0") unless item_columns.include?("reviewed")
+            db.execute_batch(<<~SQL)
+              CREATE INDEX IF NOT EXISTS idx_brief_items_status_approval
+                ON brief_items(brief_id, status, approved);
+              CREATE INDEX IF NOT EXISTS idx_brief_items_reviewed
+                ON brief_items(brief_id, reviewed);
+              CREATE INDEX IF NOT EXISTS idx_answers_evidence
+                ON answers(brief_id, item_key, answer, not_sure);
+              CREATE INDEX IF NOT EXISTS idx_follow_ups_brief_created
+                ON follow_ups(brief_id, created_at DESC);
+              CREATE INDEX IF NOT EXISTS idx_question_prompts_due
+                ON question_prompts(first_shown_at, follow_up_created_at, item_key);
+              CREATE INDEX IF NOT EXISTS idx_brief_versions_brief_number
+                ON brief_versions(brief_id, version_number);
+            SQL
+            if db.respond_to?(:set_schema_version)
+              db.set_schema_version(2)
+            else
+              db.execute_batch("PRAGMA user_version = 2")
+            end
+          end
+          db.commit
+        end
+
+        if db.respond_to?(:with_migration_lock)
+          db.with_migration_lock(&migration)
+        else
+          migration.call
+        end
       end
-      File.chmod(0o600, @db_path) if File.file?(@db_path)
+      File.chmod(0o600, @db_path) if @database_url.empty? && File.file?(@db_path)
     end
 
     def now
