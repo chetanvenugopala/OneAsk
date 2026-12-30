@@ -56,6 +56,7 @@ export type MosaicSubmit = {
   platform: string
   model: string
   files: string[]
+  questionOverrides?: Record<string, string>
   signal?: AbortSignal
 }
 
@@ -75,6 +76,14 @@ export type MosaicDeliverable = {
   done: boolean
 }
 
+export type MosaicAcceptanceCriterion = {
+  key: string
+  label: string
+  requirement: string
+  evidence_quote: string
+  done: boolean
+}
+
 export type MosaicBrief = {
   id: string
   status: string
@@ -82,7 +91,106 @@ export type MosaicBrief = {
   items: MosaicBriefItem[]
   next_question: MosaicBriefItem | null
   deliverables: MosaicDeliverable[]
+  acceptance_criteria?: MosaicAcceptanceCriterion[]
+  version?: number
   client_url?: string
+}
+
+type SavedBriefDraft = {
+  id: string
+  source_text: string
+  updated_at: string
+  brief: MosaicBrief | null
+  checked_criteria: string[]
+  question_overrides: Record<string, string>
+}
+
+const SAVED_DRAFTS_KEY = "oneask:saved-drafts:v1"
+const SAVED_QUESTIONS_KEY = "oneask:question-templates:v1"
+const QUESTION_CATEGORIES = [
+  { key: "purpose", label: "Website goal" },
+  { key: "audience", label: "Target audience" },
+  { key: "pages", label: "Pages and structure" },
+  { key: "features", label: "Required features" },
+  { key: "content", label: "Text and media" },
+  { key: "brand_assets", label: "Branding" },
+  { key: "domain_hosting", label: "Domain and hosting" },
+  { key: "timeline", label: "Timeline" },
+  { key: "integrations", label: "External services" },
+  { key: "budget", label: "Budget" },
+  { key: "maintenance", label: "Ongoing updates" },
+]
+
+type ReusableQuestionTemplate = { id: string; key: string; question: string }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isQuestionOverrides(value: unknown): value is Record<string, string> {
+  return isRecord(value) &&
+    Object.entries(value).every(([key, question]) =>
+      QUESTION_CATEGORIES.some((category) => category.key === key) &&
+      typeof question === "string" && question.trim().length > 0 && question.length <= 500
+    )
+}
+
+function isMosaicBrief(value: unknown): value is MosaicBrief {
+  if (typeof value !== "object" || value === null) return false
+  const brief = value as Partial<MosaicBrief>
+  return typeof brief.id === "string" &&
+    typeof brief.source_text === "string" &&
+    Array.isArray(brief.items) &&
+    Array.isArray(brief.deliverables)
+}
+
+function loadSavedDrafts(): { drafts: SavedBriefDraft[]; error: string } {
+  try {
+    const raw = window.localStorage.getItem(SAVED_DRAFTS_KEY)
+    if (!raw) return { drafts: [], error: "" }
+    const value: unknown = JSON.parse(raw)
+    if (!Array.isArray(value)) return { drafts: [], error: "Saved drafts could not be read." }
+    const normalized: unknown[] = value.map((draft: unknown) =>
+      isRecord(draft) && !("question_overrides" in draft)
+        ? { ...draft, question_overrides: {} }
+        : draft
+    )
+    return {
+      drafts: normalized.filter((draft): draft is SavedBriefDraft =>
+        isRecord(draft) &&
+        typeof draft.id === "string" &&
+        typeof draft.source_text === "string" &&
+        typeof draft.updated_at === "string" &&
+        (draft.brief === null || isMosaicBrief(draft.brief)) &&
+        Array.isArray(draft.checked_criteria) &&
+        draft.checked_criteria.every((key: unknown) => typeof key === "string") &&
+        isQuestionOverrides(draft.question_overrides)
+      ),
+      error: "",
+    }
+  } catch {
+    return { drafts: [], error: "Saved drafts are unavailable in this browser." }
+  }
+}
+
+function loadReusableQuestions(): { questions: ReusableQuestionTemplate[]; error: string } {
+  try {
+    const raw = window.localStorage.getItem(SAVED_QUESTIONS_KEY)
+    if (!raw) return { questions: [], error: "" }
+    const value: unknown = JSON.parse(raw)
+    if (!Array.isArray(value)) return { questions: [], error: "Saved question templates could not be read." }
+    return {
+      questions: value.filter((item): item is ReusableQuestionTemplate =>
+        typeof item === "object" && item !== null &&
+        typeof item.id === "string" &&
+        QUESTION_CATEGORIES.some((category) => category.key === item.key) &&
+        typeof item.question === "string" && item.question.trim().length > 0 && item.question.length <= 500
+      ),
+      error: "",
+    }
+  } catch {
+    return { questions: [], error: "Question templates are unavailable in this browser." }
+  }
 }
 
 export interface MosaicPromptTemplateProps {
@@ -575,6 +683,7 @@ export default function MosaicPromptTemplate({
   const morphTimer = React.useRef(0)
   const abortRef = React.useRef(null as AbortController | null)
   const submitControllerRef = React.useRef(null as AbortController | null)
+  const currentDraftIdRef = React.useRef(null as string | null)
 
   const [prompt, setPrompt] = React.useState("")
   const [morphing, setMorphing] = React.useState(false)
@@ -591,6 +700,19 @@ export default function MosaicPromptTemplate({
   const [step, setStep] = React.useState(0)
   const [built, setBuilt] = React.useState({ name: "", platform: "", prompt: "" })
   const [brief, setBrief] = React.useState(null as MosaicBrief | null)
+  const [savedDrafts, setSavedDrafts] = React.useState([] as SavedBriefDraft[])
+  const [draftStorageError, setDraftStorageError] = React.useState("")
+  const [draftsLoaded, setDraftsLoaded] = React.useState(false)
+  const [draftsExpanded, setDraftsExpanded] = React.useState(false)
+  const [checkedCriteria, setCheckedCriteria] = React.useState({} as Record<string, boolean>)
+  const [questionTemplates, setQuestionTemplates] = React.useState([] as ReusableQuestionTemplate[])
+  const [questionTemplateError, setQuestionTemplateError] = React.useState("")
+  const [questionOverrides, setQuestionOverrides] = React.useState({} as Record<string, string>)
+  const [templateCategory, setTemplateCategory] = React.useState(QUESTION_CATEGORIES[0].key)
+  const [templateText, setTemplateText] = React.useState("")
+  const [followUpTone, setFollowUpTone] = React.useState("warm" as "warm" | "professional" | "brief")
+  const [followUpMessage, setFollowUpMessage] = React.useState("")
+  const [followUpCopied, setFollowUpCopied] = React.useState(false)
   const [submitError, setSubmitError] = React.useState("")
   const [typed, setTyped] = React.useState("")
   const [focused, setFocused] = React.useState(false)
@@ -620,6 +742,82 @@ export default function MosaicPromptTemplate({
       missing.length ? missing.map((item) => item.question).join("\n") : "No follow-up questions are currently missing.",
     ]
   }, [brief])
+
+  React.useEffect(() => {
+    const loaded = loadSavedDrafts()
+    const savedQuestions = loadReusableQuestions()
+    setSavedDrafts(loaded.drafts)
+    setDraftStorageError(loaded.error)
+    setQuestionTemplates(savedQuestions.questions)
+    setQuestionTemplateError(savedQuestions.error)
+    const latest = loaded.drafts[0]
+    if (latest) {
+      currentDraftIdRef.current = latest.id
+      setPrompt(latest.source_text)
+      setBrief(latest.brief)
+      setCheckedCriteria(Object.fromEntries(latest.checked_criteria.map((key) => [key, true])))
+      setQuestionOverrides(latest.question_overrides)
+      if (latest.brief) {
+        setBuilt({ name: appNameFrom(latest.source_text), platform: "Website", prompt: latest.source_text })
+        setStep(BUILD_STEPS.length)
+        setPhase("done")
+      }
+    }
+    setDraftsLoaded(true)
+  }, [])
+
+  React.useEffect(() => {
+    if (!draftsLoaded) return
+    try {
+      window.localStorage.setItem(SAVED_DRAFTS_KEY, JSON.stringify(savedDrafts))
+      setDraftStorageError("")
+    } catch {
+      setDraftStorageError("Could not save drafts in this browser. Export important briefs for safekeeping.")
+    }
+  }, [savedDrafts, draftsLoaded])
+
+  React.useEffect(() => {
+    if (!draftsLoaded) return
+    try {
+      window.localStorage.setItem(SAVED_QUESTIONS_KEY, JSON.stringify(questionTemplates))
+      setQuestionTemplateError("")
+    } catch {
+      setQuestionTemplateError("Could not save reusable questions in this browser.")
+    }
+  }, [questionTemplates, draftsLoaded])
+
+  React.useEffect(() => {
+    if (!draftsLoaded || !prompt.trim()) return
+    const id = currentDraftIdRef.current || (typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    currentDraftIdRef.current = id
+    const draft: SavedBriefDraft = {
+      id,
+      source_text: prompt,
+      updated_at: new Date().toISOString(),
+      brief,
+      checked_criteria: Object.keys(checkedCriteria).filter((key) => checkedCriteria[key]),
+      question_overrides: questionOverrides,
+    }
+    setSavedDrafts((current) => [draft, ...current.filter((item) => item.id !== id)]
+      .sort((left, right) => right.updated_at.localeCompare(left.updated_at))
+      .slice(0, 10))
+  }, [prompt, brief, checkedCriteria, questionOverrides, draftsLoaded])
+
+  React.useEffect(() => {
+    if (!brief?.next_question) {
+      setFollowUpMessage("")
+      return
+    }
+    const opening = followUpTone === "professional"
+      ? "Hello, I'm finalizing your project brief and need one detail:"
+      : followUpTone === "brief"
+        ? "Quick question to finish your brief:"
+        : "Hi! I'm putting your project brief together and have one quick question:"
+    const link = brief.client_url ? `\n\nYou can answer securely here: ${brief.client_url}` : ""
+    setFollowUpMessage(`${opening}\n\n${brief.next_question.question}${link}`)
+  }, [brief?.id, brief?.next_question?.key, brief?.next_question?.question, brief?.client_url, followUpTone])
 
   /* ---------- navigation ---------- */
 
@@ -697,6 +895,69 @@ export default function MosaicPromptTemplate({
     URL.revokeObjectURL(url)
   }
 
+  const openSavedDraft = (draft: SavedBriefDraft) => {
+    currentDraftIdRef.current = draft.id
+    setPrompt(draft.source_text)
+    setBrief(draft.brief)
+    setCheckedCriteria(Object.fromEntries(draft.checked_criteria.map((key) => [key, true])))
+    setQuestionOverrides(draft.question_overrides)
+    setSubmitError("")
+    setRefined(null)
+    if (draft.brief) {
+      setBuilt({ name: appNameFrom(draft.source_text), platform: "Website", prompt: draft.source_text })
+      setStep(BUILD_STEPS.length)
+      setPhase("done")
+    } else {
+      setStep(0)
+      setPhase("idle")
+    }
+  }
+
+  const deleteSavedDraft = (id: string) => {
+    setSavedDrafts((current) => current.filter((draft) => draft.id !== id))
+    if (currentDraftIdRef.current === id) {
+      currentDraftIdRef.current = null
+      setPrompt("")
+      setBrief(null)
+      setCheckedCriteria({})
+      setPhase("idle")
+    }
+  }
+
+  const saveReusableQuestion = () => {
+    const question = templateText.trim()
+    if (!question || question.length > 500) {
+      setQuestionTemplateError("Enter a reusable question of 1-500 characters.")
+      return
+    }
+    setQuestionTemplates((current) => [{
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      key: templateCategory,
+      question,
+    }, ...current].slice(0, 30))
+    setTemplateText("")
+    setQuestionTemplateError("")
+  }
+
+  const selectQuestionTemplate = (category: string, question: string) => {
+    setQuestionOverrides((current) => {
+      const next = { ...current }
+      if (question) next[category] = question
+      else delete next[category]
+      return next
+    })
+  }
+
+  const copyFollowUp = async () => {
+    try {
+      await navigator.clipboard.writeText(followUpMessage)
+      setFollowUpCopied(true)
+      window.setTimeout(() => setFollowUpCopied(false), 2000)
+    } catch {
+      setSubmitError("Could not copy the follow-up. Select and copy the message manually.")
+    }
+  }
+
   const runRefinement = (text: string) => {
     abortRef.current?.abort()
     const controller = new AbortController()
@@ -771,6 +1032,7 @@ export default function MosaicPromptTemplate({
           platform: platforms[platform]?.label || "",
           model: models[model] || "",
           files,
+          questionOverrides,
           signal: controller.signal,
         }),
         new Promise<void>((resolve) => {
@@ -780,6 +1042,7 @@ export default function MosaicPromptTemplate({
       if (!controller.signal.aborted) {
         if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
         setStep(BUILD_STEPS.length)
+        setCheckedCriteria({})
         setBrief(extracted)
         setPhase("done")
       }
@@ -822,10 +1085,12 @@ export default function MosaicPromptTemplate({
     setSubmitError("")
     if (cardRef.current) prevHeight.current = Math.max(cardRef.current.offsetHeight, cardRef.current.scrollHeight)
     if (!keep) {
+      currentDraftIdRef.current = null
       setPrompt("")
       setFiles([])
       setRefined(null)
     }
+    setCheckedCriteria({})
     setPhase("idle")
     window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 30)
   }
@@ -1644,6 +1909,78 @@ export default function MosaicPromptTemplate({
             ))}
           </h1>
 
+          {(savedDrafts.length > 0 || draftStorageError) && (
+            <section className="mpt-local-drafts" aria-label="Saved drafts">
+              <div className="mpt-local-drafts-head">
+                <button type="button" className="mpt-local-drafts-toggle" aria-expanded={draftsExpanded}
+                  onClick={() => setDraftsExpanded((expanded) => !expanded)}>
+                  Saved drafts on this device ({savedDrafts.length})
+                </button>
+                <span>Autosaved locally</span>
+              </div>
+              {draftStorageError && <p className="mpt-local-drafts-error" role="alert">{draftStorageError}</p>}
+              {draftsExpanded && savedDrafts.length > 0 && (
+                <ul className="mpt-local-drafts-list">
+                  {savedDrafts.map((draft) => (
+                    <li key={draft.id}>
+                      <button type="button" className="mpt-local-draft-open" onClick={() => openSavedDraft(draft)}>
+                        <strong>{appNameFrom(draft.source_text)}</strong>
+                        <small>{draft.brief ? "Brief saved" : "Request draft"} · {new Date(draft.updated_at).toLocaleString()}</small>
+                      </button>
+                      <button type="button" className="mpt-local-draft-delete" aria-label={`Delete ${appNameFrom(draft.source_text)} draft`}
+                        onClick={() => deleteSavedDraft(draft.id)}>Delete</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          <details className="mpt-question-library">
+            <summary>Reusable client questions ({questionTemplates.length})</summary>
+            <p>Save questions on this device and choose one to replace a topic’s default question in future briefs.</p>
+            <label>
+              Topic
+              <select value={templateCategory} onChange={(event) => setTemplateCategory(event.target.value)}>
+                {QUESTION_CATEGORIES.map((category) => (
+                  <option key={category.key} value={category.key}>{category.label}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Question to use for this topic
+              <select value={questionOverrides[templateCategory] || ""}
+                onChange={(event) => selectQuestionTemplate(templateCategory, event.target.value)}>
+                <option value="">Use OneAsk's default question</option>
+                {questionTemplates.filter((item) => item.key === templateCategory).map((item) => (
+                  <option key={item.id} value={item.question}>{item.question}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Save a reusable question
+              <textarea rows={2} maxLength={500} value={templateText}
+                onChange={(event) => setTemplateText(event.target.value)}
+                placeholder="Write a clear question for the client" />
+            </label>
+            <button type="button" className="mpt-question-save" onClick={saveReusableQuestion}>Save question</button>
+            {questionTemplateError && <p className="mpt-local-drafts-error" role="alert">{questionTemplateError}</p>}
+            {questionTemplates.length > 0 && (
+              <ul className="mpt-question-list">
+                {questionTemplates.map((item) => (
+                  <li key={item.id}>
+                    <span><strong>{QUESTION_CATEGORIES.find((category) => category.key === item.key)?.label}:</strong> {item.question}</span>
+                    <span className="mpt-question-actions">
+                      <button type="button" onClick={() => selectQuestionTemplate(item.key, item.question)}>Use</button>
+                      <button type="button" aria-label={`Delete reusable question: ${item.question}`}
+                        onClick={() => setQuestionTemplates((current) => current.filter((entry) => entry.id !== item.id))}>Delete</button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </details>
+
           <div className="mpt-composer-wrap">
             <form
               ref={cardRef}
@@ -1935,10 +2272,59 @@ export default function MosaicPromptTemplate({
                           </article>
                         ))}
                       </div>
+                      {(brief.acceptance_criteria?.length || 0) > 0 && (
+                        <section className="mpt-acceptance mpt-enter" aria-labelledby="mpt-acceptance-title">
+                          <h2 id="mpt-acceptance-title">Acceptance checklist · confirmed requirements</h2>
+                          <p>Use these client-confirmed details to check the finished work.</p>
+                          {brief.acceptance_criteria?.map((criterion) => (
+                            <label className="mpt-acceptance-item" key={criterion.key}>
+                              <input
+                                type="checkbox"
+                                checked={checkedCriteria[criterion.key] || false}
+                                onChange={(event) => setCheckedCriteria((current) => ({
+                                  ...current,
+                                  [criterion.key]: event.target.checked,
+                                }))}
+                              />
+                              <span>
+                                <strong>{criterion.label}: {criterion.requirement}</strong>
+                                <small>Client evidence: “{criterion.evidence_quote}”</small>
+                              </span>
+                            </label>
+                          ))}
+                        </section>
+                      )}
                       {brief.client_url && (
                         <p className="mpt-result-link mpt-enter">
                           Client questionnaire: <a href={brief.client_url} target="_blank" rel="noreferrer">{brief.client_url}</a>
                         </p>
+                      )}
+                      {brief.next_question && (
+                        <section className="mpt-follow-up mpt-enter" aria-labelledby="mpt-follow-up-title">
+                          <h2 id="mpt-follow-up-title">Share-ready client follow-up</h2>
+                          <p>Starts with the highest-priority unanswered question. Review the message before sharing it.</p>
+                          <label>
+                            Tone
+                            <select value={followUpTone} onChange={(event) =>
+                              setFollowUpTone(event.target.value as "warm" | "professional" | "brief")}>
+                              <option value="warm">Warm</option>
+                              <option value="professional">Professional</option>
+                              <option value="brief">Brief</option>
+                            </select>
+                          </label>
+                          <label>
+                            Message
+                            <textarea rows={5} value={followUpMessage}
+                              onChange={(event) => setFollowUpMessage(event.target.value)} />
+                          </label>
+                          <div className="mpt-follow-up-actions">
+                            <button type="button" className="mpt-ghost" onClick={copyFollowUp}>
+                              {followUpCopied ? "Copied" : "Copy message"}
+                            </button>
+                            <a className="mpt-ghost" href={`https://wa.me/?text=${encodeURIComponent(followUpMessage)}`}
+                              target="_blank" rel="noreferrer">Open in WhatsApp</a>
+                          </div>
+                        </section>
                       )}
                     </>
                   ) : !refined ? (
@@ -2207,6 +2593,28 @@ const MPT_CSS = `
 .mpt-h1 .mpt-ptext{width:min(calc(var(--mpt-pxs) * var(--w)),calc(min(100cqi - 32px,1100px) * var(--w) / var(--wmax)))}
 .mpt-px{transform-box:fill-box;transform-origin:center;transition:fill .7s ease}
 .mpt-px.is-lit{fill:var(--mpt-a2);transition:fill .25s ease}
+.mpt-local-drafts{width:min(720px,100%);padding:12px 14px;border:1px solid rgba(255,255,255,.13);border-radius:14px;background:rgba(16,18,24,.72);color:#e6e8ef;font-size:12px}
+.mpt-local-drafts-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.mpt-local-drafts-head>span,.mpt-local-draft-open small{color:#aeb3c0;font-size:10px}
+.mpt-local-drafts-toggle,.mpt-local-draft-delete{color:#d9eaff;font:inherit}
+.mpt-local-drafts-toggle{font-weight:650}
+.mpt-local-drafts-list{display:grid;gap:6px;margin:10px 0 0;padding:0;list-style:none}
+.mpt-local-drafts-list li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid rgba(255,255,255,.08)}
+.mpt-local-draft-open{display:grid;gap:3px;min-width:0;text-align:left}
+.mpt-local-draft-open strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mpt-local-draft-delete{color:#ffaaaa}
+.mpt-local-drafts-error{margin:8px 0 0;color:#ffaaaa}
+.mpt-question-library{width:min(720px,100%);padding:12px 14px;border:1px solid rgba(255,255,255,.13);border-radius:14px;background:rgba(16,18,24,.72);color:#e6e8ef;font-size:12px}
+.mpt-question-library summary{cursor:pointer;font-weight:650;color:#d9eaff}
+.mpt-question-library>p{margin:8px 0;color:#aeb3c0;font-size:11px}
+.mpt-question-library label,.mpt-follow-up label{display:grid;gap:5px;margin:10px 0;color:#c9ccd5;font-size:11px}
+.mpt-question-library select,.mpt-question-library textarea,.mpt-follow-up select,.mpt-follow-up textarea{width:100%;padding:9px 10px;border:1px solid rgba(255,255,255,.16);border-radius:9px;background:#111216;color:#f3f3f6;font:inherit}
+.mpt-question-save{padding:7px 10px!important;border:1px solid rgba(255,255,255,.2)!important;border-radius:8px!important;background:rgba(255,255,255,.08)!important;color:#e6e8ef!important}
+.mpt-question-list{display:grid;gap:6px;margin:10px 0 0;padding:0;list-style:none}
+.mpt-question-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid rgba(255,255,255,.08);overflow-wrap:anywhere}
+.mpt-question-actions{display:flex;gap:8px;flex-shrink:0}
+.mpt-question-actions button{color:#d9eaff!important;font-size:10px!important}
+.mpt-question-actions button:last-child{color:#ffaaaa!important}
 
 .mpt-composer-wrap{width:min(720px,100%);display:flex;flex-direction:column;align-items:center;gap:14px}
 .mpt-composer{--mx:50%;--my:0%;position:relative;width:100%;border-radius:26px;padding:22px 18px 16px 24px;background:var(--mpt-glass);backdrop-filter:blur(26px) saturate(150%);-webkit-backdrop-filter:blur(26px) saturate(150%);box-shadow:inset 0 0 0 1px var(--mpt-line),inset 0 1px 0 rgba(255,255,255,.08),0 24px 70px rgba(0,0,0,.5);transition:box-shadow .35s ease}
@@ -2347,6 +2755,20 @@ const MPT_CSS = `
 .mpt-result-item blockquote{margin-top:3px;font-size:10px;line-height:1.4;color:#8f9098}
 .mpt-result-link{width:100%;overflow-wrap:anywhere;font-size:12px;color:#c5c6cf}
 .mpt-result-link a{color:var(--mpt-a2);text-decoration:underline;text-underline-offset:3px}
+.mpt-acceptance{width:100%;padding:12px;border:1px solid rgba(255,255,255,.12);border-radius:14px;background:rgba(20,20,24,.72)}
+.mpt-acceptance h2{font-size:12px;font-weight:700;color:#f2f2f5}
+.mpt-acceptance>p{margin:4px 0 8px;font-size:10px;color:#aeb3c0}
+.mpt-acceptance-item{display:flex;gap:9px;align-items:flex-start;padding:8px 0;border-top:1px solid rgba(255,255,255,.07);cursor:pointer}
+.mpt-acceptance-item input{margin-top:2px;accent-color:var(--mpt-a2)}
+.mpt-acceptance-item span{display:grid;gap:3px}
+.mpt-acceptance-item strong{font-size:11px;font-weight:550;color:#e6e6eb}
+.mpt-acceptance-item input:checked+span strong{text-decoration:line-through;color:#9b9da6}
+.mpt-acceptance-item small{font-size:9px;line-height:1.4;color:#9b9da6}
+.mpt-follow-up{width:100%;padding:12px;border:1px solid rgba(255,255,255,.12);border-radius:14px;background:rgba(20,20,24,.72)}
+.mpt-follow-up h2{font-size:12px;font-weight:700;color:#f2f2f5}
+.mpt-follow-up>p{margin:4px 0 8px;font-size:10px;color:#aeb3c0}
+.mpt-follow-up-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.mpt-follow-up-actions a{color:#d9eaff!important;text-decoration:underline;text-underline-offset:3px}
 .mpt-device{width:150px;padding:10px;border-radius:20px;background:linear-gradient(180deg,#17171b,#0f0f12);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 16px 40px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:7px;transform:rotate(3deg)}
 .mpt-device[data-kind="screen"]{width:210px;border-radius:14px;transform:rotate(-2deg)}
 .mpt-device-top{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:600;color:#ececef;white-space:nowrap;overflow:hidden}

@@ -102,7 +102,7 @@ class OneAskBackendTest < Minitest::Test
     OneAsk::App.new(db_path: @db_path, admin_token: ADMIN)
     db = SQLite3::Database.new(@db_path)
 
-    assert_equal 1, db.get_first_value("PRAGMA user_version")
+    assert_equal 2, db.get_first_value("PRAGMA user_version")
     assert_equal 1, db.get_first_value("SELECT COUNT(*) FROM briefs WHERE id = ?", [brief.fetch("id")])
   ensure
     db&.close
@@ -181,6 +181,24 @@ class OneAskBackendTest < Minitest::Test
     ))
     assert_equal 422, status
     assert_equal "validation_error", payload.dig("error", "code")
+  end
+
+  def test_brief_creation_applies_validated_reusable_question_overrides
+    status, payload = json_response(request("POST", "/api/briefs", data: {
+      source_text: SOURCE,
+      question_overrides: { audience: "Which customers should this site prioritize?" }
+    }))
+    assert_equal 201, status
+    audience = payload.dig("brief", "items").find { |item| item["key"] == "audience" }
+    assert_equal "Which customers should this site prioritize?", audience["question"]
+    assert_equal 95, audience["rank"]
+
+    status, invalid = json_response(request("POST", "/api/briefs", data: {
+      source_text: SOURCE,
+      question_overrides: { unknown: "A question" }
+    }))
+    assert_equal 422, status
+    assert_equal "validation_error", invalid.dig("error", "code")
   end
 
   def test_public_brief_creation_extracts_without_admin_credentials
@@ -485,6 +503,63 @@ class OneAskBackendTest < Minitest::Test
     thread&.join
   end
 
+  def test_ai_requests_mask_contact_and_payment_details_then_restore_original_evidence
+    server = WEBrick::HTTPServer.new(
+      BindAddress: "127.0.0.1",
+      Port: 0,
+      AccessLog: [],
+      Logger: WEBrick::Log.new(File::NULL, WEBrick::Log::FATAL)
+    )
+    received = Queue.new
+    server.mount_proc("/v1/chat/completions") do |request, response|
+      user_text = JSON.parse(request.body).dig("messages", 1, "content")
+      received << user_text
+      content = if JSON.parse(request.body).dig("messages", 0, "content").include?("Extract only facts")
+                  JSON.generate(facts: [{ key: "purpose", value: "Booking website", quote: user_text, status: "confirmed" }])
+                else
+                  JSON.generate(goal: user_text, context: "", requirements: [], output_format: "", open_questions: [])
+                end
+      response["Content-Type"] = "application/json"
+      response.body = JSON.generate(choices: [{ message: { content: content } }])
+    end
+    thread = Thread.new { server.start }
+    sleep 0.05
+    port = server.listeners.first.addr[1]
+    previous = {
+      "OPENAI_API_KEY" => ENV["OPENAI_API_KEY"],
+      "OPENAI_BASE_URL" => ENV["OPENAI_BASE_URL"]
+    }
+    ENV["OPENAI_API_KEY"] = "test-provider-key"
+    ENV["OPENAI_BASE_URL"] = "http://127.0.0.1:#{port}/v1"
+    app = OneAsk::App.new(db_path: File.join(@directory, "masked-ai.sqlite3"), admin_token: ADMIN)
+    private_source = "Build a booking website. Email chetan@example.com, call +91 98765 43210, or use chetan@upi."
+
+    status, created = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: private_source)
+    ))
+    assert_equal 201, status
+    purpose = created.dig("brief", "items").find { |item| item["key"] == "purpose" }
+    assert_equal "confirmed", purpose["status"]
+    assert_equal private_source, purpose["evidence_quote"]
+
+    refine_status, refined = json_response(app.call("POST", "/api/refine", {}, JSON.generate(prompt: private_source)))
+    assert_equal 200, refine_status
+    assert_equal private_source, refined.dig("result", "goal")
+
+    2.times do
+      ai_text = received.pop
+      refute_includes ai_text, "chetan@example.com"
+      refute_includes ai_text, "+91 98765 43210"
+      refute_includes ai_text, "chetan@upi"
+      assert_includes ai_text, OneAsk::PRIVATE_TOKEN_PREFIX
+    end
+  ensure
+    previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
+    server&.shutdown
+    thread&.join
+  end
+
   def test_invalid_extraction_json_fails_without_creating_a_brief
     server = WEBrick::HTTPServer.new(
       BindAddress: "127.0.0.1",
@@ -595,6 +670,32 @@ class OneAskBackendTest < Minitest::Test
     assert_equal 200, status
     assert_equal true, reviewed.dig("item", "approved")
     assert_nil reviewed.dig("item", "evidence_quote")
+  end
+
+  def test_brief_versions_keep_before_and_after_client_answer_snapshots
+    brief = create_brief
+    token = create_share_token(brief["id"])
+
+    initial_status, initial = json_response(request("GET", "/api/briefs/#{brief['id']}/versions"))
+    assert_equal 200, initial_status
+    assert_equal 1, initial.fetch("versions").length
+    assert_equal "brief_created", initial.dig("versions", 0, "action")
+    assert_nil initial.dig("versions", 0, "before")
+    assert_equal 1, initial.dig("versions", 0, "version")
+
+    answer_status, = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
+      key: "audience", answer: "Local families"
+    }))
+    assert_equal 200, answer_status
+
+    history_status, history = json_response(request("GET", "/api/briefs/#{brief['id']}/versions"))
+    assert_equal 200, history_status
+    answer_version = history.fetch("versions").last
+    assert_equal 2, answer_version.fetch("version")
+    assert_equal "client_answered", answer_version.fetch("action")
+    assert_equal "client", answer_version.fetch("actor")
+    assert_equal "missing", answer_version.dig("before", "items").find { |item| item["key"] == "audience" }.fetch("status")
+    assert_equal "confirmed", answer_version.dig("after", "items").find { |item| item["key"] == "audience" }.fetch("status")
   end
 
   def test_answer_cannot_skip_the_current_highest_priority_gap

@@ -7,6 +7,10 @@ OneAsk is a client-brief tool for freelance website developers and small agencie
 - **Example prompts:** Six ready-made requests that load straight into the composer.
 - **Brief creation:** Choose Fast (local rules) or Thorough (configured extractor; local rules when no model key is set), then get a brief and a shareable client questionnaire link.
 - **Client questionnaire:** Clients answer the highest-priority missing question one at a time, provide corrections to assumptions, and approve corrected or existing assumptions.
+- **Workflow continuity:** Brief drafts and acceptance-checklist progress autosave in the current browser. Confirmed requirements with source quotes become checklist items; the API also retains before/after brief revisions for authenticated developer access.
+- **Reusable questions:** Save up to 30 topic-specific questions in the browser and apply them to future client questionnaires without changing the checklist priority.
+- **Share-ready follow-ups:** Edit a warm, professional, or brief message for the highest-priority unanswered question, then copy it or open a prefilled WhatsApp message. Nothing is sent automatically.
+- **AI data minimization:** Detected email, phone, and UPI-like values are masked before extraction/refinement requests when an AI provider is configured; matching values are restored for evidence validation.
 - **UI feature flags ([`src/config/uiFeatures.ts`](src/config/uiFeatures.ts)):** Toggle any added UI feature independently:
   - `missingInfoChips`: Glass chips (`+ Budget`, `+ Timeline`, `+ Audience`, `+ Goal`) for missing details.
   - `vaguenessMeter`: Pixel-segmented clarity meter (`Vague` / `Getting there` / `Clear`).
@@ -49,6 +53,8 @@ npm.cmd run backend
 ```
 
 The Vite dev server proxies `/api` requests to `http://127.0.0.1:8000`. The API stores SQLite data in `backend/data/oneask.sqlite3` (ignored by Git). Never commit `.env` files or place API keys in frontend code.
+
+Drafts, saved question templates, and checklist progress are browser-local; they do not sync between devices. Brief revision snapshots are stored in SQLite and exposed only through authenticated developer routes.
 
 The public composer creates a brief through `POST /api/public/briefs` and displays a client link. The questionnaire is served at `/?client_token=...`; its answers and assumption approvals use the `/api/client-links/:token` routes. In production, set `ONEASK_PUBLIC_APP_URL` to the public frontend origin. The Vercel Ruby routes are present, but their default SQLite database is ephemeral; see the production limitation below before using hosted data.
 

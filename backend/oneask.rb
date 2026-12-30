@@ -42,6 +42,9 @@ module OneAsk
   NEGATIVE_LANGUAGE = /\b(?:no|not|never|don't|do not|doesn't|does not|isn't|is not|aren't|are not|without|won't|will not|needn't|need not|cannot|can't|exclude|excluding)\b/i
   QUESTION_LANGUAGE = /\?|\A\s*(?:do|does|did|is|are|was|were|can|could|would|should|what|which|who|where|when|how|why)\b/i
   FEATURE_ACTION_LANGUAGE = /\b(?:visitors?|customers?|users?|clients?)\b.*\b(?:book|buy|purchase|pay|send|submit|sign[ -]?in|log[ -]?in|search|download|upload|pick|choose|reserve)\b/i
+  EMAIL_OR_UPI_PATTERN = /(?<![\w.+-])[A-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)*(?![\w-])/i
+  PHONE_PATTERN = /\+?\d(?:[\d\s().-]*\d){8,}/
+  PRIVATE_TOKEN_PREFIX = "ONEASK_PRIVATE_DATA_"
 
   DELIVERABLES = [
     { key: "requirements", title: "Approved project requirements" },
@@ -158,6 +161,8 @@ module OneAsk
         brief_id = segments[2]
         if segments.length == 3 && method == "GET"
           return response(200, { brief: fetch_brief(brief_id) })
+        elsif segments[3] == "versions" && segments.length == 4 && method == "GET"
+          return response(200, { versions: fetch_brief_versions(brief_id) })
         elsif segments[3] == "share-link" && segments.length == 4 && method == "POST"
           return create_share_link(brief_id)
         elsif segments[3] == "share-link" && segments.length == 4 && method == "DELETE"
@@ -293,7 +298,7 @@ module OneAsk
     def migrate
       with_db do |db|
         version = db.get_first_value("PRAGMA user_version").to_i
-        next if version >= 1
+        next if version >= 2
 
         db.transaction(:exclusive)
         db.execute_batch(<<~SQL)
@@ -354,6 +359,18 @@ module OneAsk
             follow_up_created_at TEXT,
             PRIMARY KEY (brief_id, item_key)
           );
+          CREATE TABLE IF NOT EXISTS brief_versions (
+            id TEXT PRIMARY KEY,
+            brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
+            version_number INTEGER NOT NULL,
+            action TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            item_key TEXT,
+            created_at TEXT NOT NULL,
+            before_json TEXT,
+            after_json TEXT NOT NULL,
+            UNIQUE (brief_id, version_number)
+          );
         SQL
         brief_columns = db.execute("PRAGMA table_info(briefs)").map { |column| column["name"] }
         db.execute("ALTER TABLE briefs ADD COLUMN approved_at TEXT") unless brief_columns.include?("approved_at")
@@ -370,7 +387,9 @@ module OneAsk
             ON follow_ups(brief_id, created_at DESC);
           CREATE INDEX IF NOT EXISTS idx_question_prompts_due
             ON question_prompts(first_shown_at, follow_up_created_at, item_key);
-          PRAGMA user_version = 1;
+          CREATE INDEX IF NOT EXISTS idx_brief_versions_brief_number
+            ON brief_versions(brief_id, version_number);
+          PRAGMA user_version = 2;
         SQL
         db.commit
       end
@@ -379,6 +398,51 @@ module OneAsk
 
     def now
       Time.now.utc.iso8601
+    end
+
+    def capture_brief_state(db, id)
+      brief = db.execute("SELECT approved_at FROM briefs WHERE id = ?", [id]).first
+      return nil unless brief
+      {
+        items: db.execute(
+          "SELECT key, status, value, evidence_quote, approved, reviewed FROM brief_items WHERE brief_id = ? ORDER BY rank DESC",
+          [id]
+        ),
+        deliverables: db.execute(
+          "SELECT key, title, done FROM deliverables WHERE brief_id = ? ORDER BY position",
+          [id]
+        ),
+        approved_at: brief["approved_at"]
+      }
+    end
+
+    def record_brief_version(db, id, action, actor, item_key: nil, before_state: nil)
+      version_number = db.get_first_value(
+        "SELECT COALESCE(MAX(version_number), 0) + 1 FROM brief_versions WHERE brief_id = ?",
+        [id]
+      ).to_i
+      db.execute(
+        "INSERT INTO brief_versions(id, brief_id, version_number, action, actor, item_key, created_at, before_json, after_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [SecureRandom.uuid, id, version_number, action, actor, item_key, now,
+         before_state && JSON.generate(before_state), JSON.generate(capture_brief_state(db, id))]
+      )
+    end
+
+    def fetch_brief_versions(id)
+      with_db do |db|
+        brief_exists!(db, id)
+        db.execute(
+          "SELECT version_number, action, actor, item_key, created_at, before_json, after_json FROM brief_versions WHERE brief_id = ? ORDER BY version_number",
+          [id]
+        ).map do |row|
+          {
+            version: row["version_number"], action: row["action"], actor: row["actor"],
+            item_key: row["item_key"], created_at: row["created_at"],
+            before: row["before_json"] && JSON.parse(row["before_json"]),
+            after: JSON.parse(row["after_json"])
+          }
+        end
+      end
     end
 
     def checklist_item(key)
@@ -424,6 +488,11 @@ module OneAsk
 
       mode = payload.fetch("mode", "thorough")
       raise ApiError.new(422, "validation_error", "mode must be fast or thorough.") unless %w[fast thorough].include?(mode)
+      question_overrides = payload.fetch("question_overrides", {})
+      unless question_overrides.is_a?(Hash) &&
+             question_overrides.all? { |key, value| checklist_item(key) && value.is_a?(String) && !value.strip.empty? && value.length <= 500 }
+        raise ApiError.new(422, "validation_error", "question_overrides must map known checklist keys to non-empty questions of 500 characters or fewer.")
+      end
       facts = mode == "fast" ? extract_facts_locally(source) : @extractor.call(source)
       facts = [] unless facts.is_a?(Array)
       brief_id = SecureRandom.uuid
@@ -437,13 +506,15 @@ module OneAsk
           status, value, quote = validated_fact(source, fact)
           db.execute(
             "INSERT INTO brief_items(brief_id, key, label, question, choices_json, rank, status, value, evidence_quote, approved, reviewed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)",
-            [brief_id, entry[:key], entry[:label], entry[:question], JSON.generate(entry[:choices]), entry[:rank], status, value, quote]
+            [brief_id, entry[:key], entry[:label], question_overrides.fetch(entry[:key], entry[:question]).strip,
+             JSON.generate(entry[:choices]), entry[:rank], status, value, quote]
           )
         end
         DELIVERABLES.each_with_index do |entry, index|
           db.execute("INSERT INTO deliverables(brief_id, key, title, done, position) VALUES (?, ?, ?, 0, ?)",
                      [brief_id, entry[:key], entry[:title], index])
         end
+        record_brief_version(db, brief_id, "brief_created", "system")
         db.commit
       end
       result = { brief: fetch_brief(brief_id), deliverables: fetch_deliverables(brief_id) }
@@ -476,6 +547,7 @@ module OneAsk
 
     def extract_facts(source)
       return extract_facts_locally(source) if ENV["OPENAI_API_KEY"].to_s.empty?
+      ai_source, private_values = mask_personal_data(source)
 
       base = ENV.fetch("OPENAI_BASE_URL", "https://api.openai.com/v1").sub(%r{/\z}, "")
       uri = URI("#{base}/chat/completions")
@@ -492,7 +564,7 @@ module OneAsk
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: "Extract only facts explicitly stated by the client. Return JSON {\"facts\":[{\"key\":\"...\",\"value\":\"...\",\"quote\":\"exact source text\",\"status\":\"confirmed|assumption\"}]}. Keys must be selected from #{keys.join(', ')}. Every fact must include an exact verbatim quote from the user text. Omit unsupported or missing details. Mark uncertainty such as 'not sure' as assumption. Never infer a confirmed fact." },
-          { role: "user", content: source }
+          { role: "user", content: ai_source }
         ]
       )
       http = Net::HTTP.new(uri.host, uri.port)
@@ -508,7 +580,7 @@ module OneAsk
       extracted = JSON.parse(content.to_s)
       facts = extracted["facts"] if extracted.is_a?(Hash)
       raise ApiError.new(502, "extraction_failed", "The extraction service returned an invalid response.") unless facts.is_a?(Array)
-      facts
+      restore_private_values(facts, private_values)
     rescue Net::OpenTimeout, Net::ReadTimeout, Net::HTTPError, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError => e
       warn("OneAsk extraction request failed: #{e.class}")
       raise ApiError.new(502, "extraction_unavailable", "The configured extraction service could not be reached.")
@@ -553,6 +625,7 @@ module OneAsk
       request = Net::HTTP::Post.new(uri)
       request["Authorization"] = "Bearer #{api_key}"
       request["Content-Type"] = "application/json"
+      ai_text, private_values = mask_personal_data(text)
       request.body = JSON.generate(
         model: ENV.fetch("OPENAI_MODEL", "gpt-4o-mini"),
         response_format: { type: "json_object" },
@@ -561,7 +634,7 @@ module OneAsk
             role: "system",
             content: "You turn rough project notes into a clear, actionable website/product brief. Return ONLY valid JSON with keys: {\"goal\": string, \"context\": string, \"requirements\": string[], \"output_format\": string, \"open_questions\": string[]}. Do not invent budgets, deadlines, or facts that are not in the user notes — put missing or uncertain items in open_questions. Keep entries concise and practical."
           },
-          { role: "user", content: text }
+          { role: "user", content: ai_text }
         ]
       )
       http = Net::HTTP.new(uri.host, uri.port)
@@ -574,7 +647,7 @@ module OneAsk
       end
       parsed = JSON.parse(result.body)
       content = parsed.dig("choices", 0, "message", "content") if parsed.is_a?(Hash)
-      JSON.parse(content.to_s)
+      restore_private_values(JSON.parse(content.to_s), private_values)
     rescue Net::OpenTimeout, Net::ReadTimeout
       raise ApiError.new(504, "refinement_timeout", "The AI refinement request timed out. Please try again.")
     rescue Net::HTTPError, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError => e
@@ -584,6 +657,46 @@ module OneAsk
       raise ApiError.new(503, "ai_configuration_error", "OPENAI_BASE_URL must be a valid HTTP(S) URL.")
     rescue JSON::ParserError
       raise ApiError.new(502, "refinement_failed", "The AI service returned invalid JSON.")
+    end
+
+    def mask_personal_data(text)
+      matches = []
+      text.to_enum(:scan, EMAIL_OR_UPI_PATTERN).each do
+        match = Regexp.last_match
+        matches << [match.begin(0), match.end(0), match[0]]
+      end
+      text.to_enum(:scan, PHONE_PATTERN).each do
+        match = Regexp.last_match
+        matches << [match.begin(0), match.end(0), match[0]] if match[0].count("0-9") >= 10
+      end
+
+      selected_matches = []
+      matches.sort_by(&:first).each do |match|
+        selected_matches << match if selected_matches.empty? || match[0] >= selected_matches.last[1]
+      end
+
+      replacements = {}
+      masked = text.dup
+      selected_matches.reverse_each.with_index do |(start_index, end_index, value), index|
+        token = "#{PRIVATE_TOKEN_PREFIX}#{index + 1}__"
+        token = "#{PRIVATE_TOKEN_PREFIX}#{SecureRandom.hex(8)}__" while text.include?(token)
+        replacements[token] = value
+        masked[start_index...end_index] = token
+      end
+      [masked, replacements]
+    end
+
+    def restore_private_values(value, replacements)
+      case value
+      when String
+        replacements.reduce(value) { |text, (token, original)| text.gsub(token, original) }
+      when Array
+        value.map { |item| restore_private_values(item, replacements) }
+      when Hash
+        value.transform_values { |item| restore_private_values(item, replacements) }
+      else
+        value
+      end
     end
 
     def normalize_refinement(data)
@@ -722,10 +835,16 @@ module OneAsk
         missing_count = items.count { |item| item[:status] == "missing" }
         pending_count = items.count { |item| item[:status] == "assumption" && !item[:approved] }
         unreviewed_count = items.count { |item| !item[:reviewed] }
+        acceptance_criteria = items.select { |item| item[:status] == "confirmed" }.map do |item|
+          { key: item[:key], label: item[:label], requirement: item[:value],
+            evidence_quote: item[:evidence_quote], done: false }
+        end
         {
           id: brief["id"], source_text: brief["source_text"],
           status: status_for(missing_count, pending_count, unreviewed_count, brief["approved_at"]),
           items: items, next_question: items.find { |item| item[:status] == "missing" },
+          acceptance_criteria: acceptance_criteria,
+          version: db.get_first_value("SELECT COALESCE(MAX(version_number), 0) FROM brief_versions WHERE brief_id = ?", [id]).to_i,
           approved_at: brief["approved_at"],
           created_at: brief["created_at"], updated_at: brief["updated_at"]
         }
@@ -818,6 +937,7 @@ module OneAsk
                           [Digest::SHA256.hexdigest(token)]).first
         raise ApiError.new(404, "client_link_not_found", "This client link is invalid or has been revoked.") unless link
         id = link["brief_id"]
+        before_state = capture_brief_state(db, id)
         active = db.execute("SELECT key FROM brief_items WHERE brief_id = ? AND status = 'missing' ORDER BY rank DESC LIMIT 1",
                             [id]).first
         raise ApiError.new(409, "no_open_question", "There is no unanswered checklist question.") unless active
@@ -829,6 +949,7 @@ module OneAsk
         db.execute("INSERT INTO answers(id, brief_id, item_key, answer, not_sure, created_at) VALUES (?, ?, ?, ?, ?, ?)",
                    [SecureRandom.uuid, id, key, answer, not_sure ? 1 : 0, now])
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        record_brief_version(db, id, "client_answered", "client", item_key: key, before_state: before_state)
         db.commit
       end
       response(200, { accepted: true, client_view: client_view(token) })
@@ -852,6 +973,7 @@ module OneAsk
         row = db.execute("SELECT status FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
         raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
         raise ApiError.new(409, "not_an_assumption", "Only assumptions can be approved through the client link.") unless row["status"] == "assumption"
+        before_state = capture_brief_state(db, id)
         if correction
           db.execute("UPDATE brief_items SET value = ?, approved = 0, reviewed = 0 WHERE brief_id = ? AND key = ?",
                      [correction, id, key])
@@ -859,6 +981,8 @@ module OneAsk
           db.execute("UPDATE brief_items SET approved = ? WHERE brief_id = ? AND key = ?", [approved ? 1 : 0, id, key])
         end
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        record_brief_version(db, id, correction ? "client_corrected_assumption" : (approved ? "client_approved_assumption" : "client_rejected_assumption"),
+                             "client", item_key: key, before_state: before_state)
         db.commit
       end
       result = correction ? { corrected: true } : { approved: approved }
@@ -876,6 +1000,7 @@ module OneAsk
         raise ApiError.new(404, "brief_not_found", "Brief was not found.") unless brief
         row = db.execute("SELECT * FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
         raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
+        before_state = capture_brief_state(db, id)
         status = payload.fetch("status", row["status"])
         raise ApiError.new(422, "validation_error", "status must be confirmed, missing, or assumption.") unless %w[confirmed missing assumption].include?(status)
         value = payload.fetch("value", row["value"]).to_s.strip
@@ -916,6 +1041,7 @@ module OneAsk
           SQL
         end
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        record_brief_version(db, id, "developer_updated_item", "developer", item_key: key, before_state: before_state)
         db.commit
       end
       response(200, { item: fetch_brief(id)[:items].find { |item| item[:key] == key } })
@@ -925,6 +1051,7 @@ module OneAsk
       with_db do |db|
         db.transaction(:immediate)
         brief_exists!(db, id)
+        before_state = capture_brief_state(db, id)
         missing_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND status = 'missing'", [id])
         pending_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND status = 'assumption' AND approved = 0", [id])
         unreviewed_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND reviewed = 0", [id])
@@ -932,6 +1059,7 @@ module OneAsk
         raise ApiError.new(409, "assumptions_pending", "Get client approval for every assumption before approving the brief.") if pending_count.to_i.positive?
         raise ApiError.new(409, "items_unreviewed", "Review every brief item before approving the brief.") if unreviewed_count.to_i.positive?
         db.execute("UPDATE briefs SET approved_at = ?, updated_at = ? WHERE id = ?", [now, now, id])
+        record_brief_version(db, id, "brief_approved", "developer", before_state: before_state)
         db.commit
       end
       response(200, { brief: fetch_brief(id) })
@@ -945,6 +1073,7 @@ module OneAsk
       timestamp = now
       with_db do |db|
         db.transaction(:immediate)
+        before_state = capture_brief_state(db, id)
         db.execute("INSERT INTO follow_ups(id, brief_id, item_key, draft, created_at) VALUES (?, ?, ?, ?, ?)",
                    [SecureRandom.uuid, id, blocker[:key], draft, timestamp])
         db.execute(<<~SQL, [id, blocker[:key], timestamp, timestamp])
@@ -954,6 +1083,7 @@ module OneAsk
             first_shown_at = COALESCE(question_prompts.first_shown_at, excluded.first_shown_at),
             follow_up_created_at = excluded.follow_up_created_at
         SQL
+        record_brief_version(db, id, "follow_up_drafted", "system", item_key: blocker[:key], before_state: before_state)
         db.commit
       end
       response(201, { item_key: blocker[:key], draft: draft })
@@ -1001,10 +1131,12 @@ module OneAsk
       with_db do |db|
         db.transaction(:immediate)
         brief_exists!(db, id)
+        before_state = capture_brief_state(db, id)
         exists = db.execute("SELECT 1 FROM deliverables WHERE brief_id = ? AND key = ?", [id, key]).first
         raise ApiError.new(404, "deliverable_not_found", "Deliverable was not found.") unless exists
         db.execute("UPDATE deliverables SET done = ? WHERE brief_id = ? AND key = ?", [done ? 1 : 0, id, key])
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
+        record_brief_version(db, id, "deliverable_updated", "developer", item_key: key, before_state: before_state)
         db.commit
       end
       response(200, { key: key, done: done })
