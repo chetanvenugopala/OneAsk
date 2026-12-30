@@ -69,7 +69,7 @@ OneAsk helps freelance developers and small agencies convert unstructured notes 
    Share the generated `/?client_token=...` URL (or copy/open an editable follow-up message in WhatsApp). Clients answer the current top blocker sequentially and review flagged assumptions, keeping brief revisions and deliverables aligned.
 
 <p align="center">
-  <a href="Uploading oneask-demo.mp4…">
+  <a href="docs/media/oneask-demo.mp4">
     <img src="docs/media/oneask-demo-thumb.png" alt="OneAsk interactive walkthrough — click to play oneask-demo.mp4" width="780" />
   </a>
 </p>
