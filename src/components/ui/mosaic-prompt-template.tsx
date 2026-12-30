@@ -1704,8 +1704,10 @@ export default function MosaicPromptTemplate({
             },
           )
         }
+      }
 
-        // the headline's pixels step aside from the pointer
+      if (!R) {
+        // the headline's pixels step aside from the pointer (hover on mouse, tap on touch)
         const svgs = q(".mpt-h1 .mpt-ptext") as unknown as SVGSVGElement[]
         const pts = svgs.map((svg) =>
           (Array.from(svg.querySelectorAll(".mpt-px")) as SVGRectElement[]).map((el) => ({ el, x: +(el.dataset.x || 0), y: +(el.dataset.y || 0), off: false })),
@@ -1742,16 +1744,23 @@ export default function MosaicPromptTemplate({
           last = { x: e.clientX, y: e.clientY }
           if (!pending) pending = requestAnimationFrame(repel)
         }
+        const onDown = (e: PointerEvent) => {
+          if (e.pointerType === "mouse") return
+          last = { x: e.clientX, y: e.clientY }
+          if (!pending) pending = requestAnimationFrame(repel)
+        }
         const onLeave = () => {
           last = { x: -1e4, y: -1e4 }
           if (!pending) pending = requestAnimationFrame(repel)
         }
         const h1 = q(".mpt-h1")[0] as HTMLElement | undefined
         h1?.addEventListener("pointermove", onMove)
+        h1?.addEventListener("pointerdown", onDown)
         h1?.addEventListener("pointerleave", onLeave)
         self.add(() => () => {
           cancelAnimationFrame(pending)
           h1?.removeEventListener("pointermove", onMove)
+          h1?.removeEventListener("pointerdown", onDown)
           h1?.removeEventListener("pointerleave", onLeave)
         })
       }
