@@ -2112,6 +2112,17 @@ export default function MosaicPromptTemplate({
                       onFocus={() => setFocused(true)}
                       onBlur={() => setFocused(false)}
                       onKeyDown={(e) => {
+                        if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          const start = e.currentTarget.selectionStart
+                          const end = e.currentTarget.selectionEnd
+                          const next = `${prompt.slice(0, start)}\n${prompt.slice(end)}`
+                          setPrompt(next)
+                          window.requestAnimationFrame(() => {
+                            inputRef.current?.setSelectionRange(start + 1, start + 1)
+                          })
+                          return
+                        }
                         if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) submit(e)
                       }}
                     />
@@ -2439,7 +2450,7 @@ export default function MosaicPromptTemplate({
               </div>
             )}
             <p className="mpt-hint">
-              <kbd>Enter</kbd> to analyze <span aria-hidden="true">/</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> for new brief
+              <kbd>Enter</kbd> to analyze <span aria-hidden="true">/</span> <kbd>Shift</kbd> + <kbd>Enter</kbd> for new line
             </p>
             {emptyError && phase === "idle" && (
               <p className="mpt-empty-msg" role="alert">
@@ -2654,7 +2665,7 @@ const MPT_CSS = `
 @keyframes mpt-nudge{20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
 .mpt-sheen{position:absolute;inset:0;width:100%;height:100%;border-radius:inherit;pointer-events:none;background:radial-gradient(420px circle at var(--mx) var(--my),rgba(255,255,255,.075),transparent 55%);opacity:.9}
 .mpt-field{position:relative}
-.mpt-input{display:block;width:100%;min-height:52px;max-height:480px;resize:none;border:0;outline:0;background:transparent;color:var(--mpt-fg);font:inherit;font-size:16px;line-height:1.55;letter-spacing:.005em;padding:0;overflow-y:hidden;field-sizing:content}
+.mpt-input{display:block;width:100%;min-height:52px;max-height:144px;resize:none;border:0;outline:0;background:transparent;color:var(--mpt-fg);font:inherit;font-size:16px;line-height:1.55;letter-spacing:.005em;padding:0;overflow-y:auto;field-sizing:content}
 .mpt-root .mpt-input:focus-visible{outline:none}
 .mpt-ph{position:absolute;left:0;top:0;right:0;font-size:16px;line-height:1.55;color:#b8b8c0;pointer-events:none;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .mpt-caret{display:inline-block;width:2px;height:1.05em;margin-left:2px;vertical-align:-2px;background:var(--mpt-a2);animation:mpt-blink 1s steps(1) infinite}
@@ -2666,13 +2677,13 @@ const MPT_CSS = `
 .mpt-file button{width:18px;height:18px;border-radius:6px;font-size:11px;color:#9a9aa2;display:grid;place-items:center}
 .mpt-file button:active{background:rgba(255,255,255,.1);color:#fff}
 .mpt-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px}
-.mpt-chips{display:flex;flex-wrap:wrap;gap:6px}
+.mpt-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
 .mpt-chip{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px 0 9px;border-radius:10px;font-size:12.5px;font-weight:500;color:#9d9da4;background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.04));box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);transition:color .2s,background .2s,box-shadow .2s,transform .2s}
 .mpt-chip .mpt-picon{width:12px;height:12px;fill:currentColor}
 .mpt-chip[aria-checked="true"]{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.08));box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}
 .mpt-chip[aria-checked="true"] .mpt-picon{fill:var(--mpt-a2)}
 .mpt-chip:active{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.08));transform:scale(.96)}
-.mpt-right{display:flex;align-items:center;gap:6px;flex:none}
+.mpt-right{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 .mpt-model-wrap{position:relative}
 .mpt-model{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 10px;border-radius:10px;font-size:12.5px;color:#a3a3aa;transition:background .2s,color .2s,transform var(--mpt-dur-fast) var(--mpt-ease)}
 .mpt-model[aria-expanded="true"],.mpt-model:active{background:rgba(255,255,255,.09);color:#fff}
