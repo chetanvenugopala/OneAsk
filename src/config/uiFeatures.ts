@@ -9,6 +9,15 @@ export const UI_FEATURES = {
   beforeAfterSlider: true,
   /** 5. Subtle cursor proximity glow and typing ripple across the WebGL mosaic background. */
   reactiveMosaic: true,
+  /** 6. Interactive acceptance checklist box below the extracted brief result. */
+  showAcceptanceChecklist: false,
+  /** 7. Share-ready client follow-up message box below the extracted brief result. */
+  showClientFollowUp: false,
 } as const
 
 export type UIFeatureFlags = { [K in keyof typeof UI_FEATURES]: boolean }
+
+/** Returns the active UI feature flags with optional per-instance overrides. */
+export function resolveUiFeatures(overrides?: Partial<UIFeatureFlags>): UIFeatureFlags {
+  return overrides ? { ...UI_FEATURES, ...overrides } : { ...UI_FEATURES }
+}

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import { analyzeBriefDetails } from "../src/config/briefDetails.ts"
+import { resolveUiFeatures, UI_FEATURES } from "../src/config/uiFeatures.ts"
 import { clientQuestionnaireUrl } from "../src/lib/clientQuestionnaireUrl.ts"
 import { formatBriefMarkdown, refinePrompt } from "../src/lib/refineApi.ts"
 
@@ -37,6 +38,23 @@ test("analyzeBriefDetails scores vague, partial, and clear briefs accurately", (
   assert.equal(clear.score, 4)
   assert.equal(clear.label, "Clear")
   assert.equal(clear.missing.length, 0)
+})
+
+test("uiFeatures defaults hide acceptance checklist and client follow-up until enabled", () => {
+  assert.equal(UI_FEATURES.showAcceptanceChecklist, false)
+  assert.equal(UI_FEATURES.showClientFollowUp, false)
+
+  const defaults = resolveUiFeatures()
+  assert.equal(defaults.showAcceptanceChecklist, false)
+  assert.equal(defaults.showClientFollowUp, false)
+  assert.equal(defaults.missingInfoChips, true)
+
+  const enabled = resolveUiFeatures({
+    showAcceptanceChecklist: true,
+    showClientFollowUp: true,
+  })
+  assert.equal(enabled.showAcceptanceChecklist, true)
+  assert.equal(enabled.showClientFollowUp, true)
 })
 
 test("formatBriefMarkdown produces structured markdown with original notes", () => {

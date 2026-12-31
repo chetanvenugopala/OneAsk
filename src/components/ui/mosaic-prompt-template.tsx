@@ -3,7 +3,7 @@
 import * as React from "react"
 import { gsap } from "gsap"
 import { ScrollTrigger } from "gsap/ScrollTrigger"
-import { UI_FEATURES } from "@/config/uiFeatures"
+import { resolveUiFeatures, UI_FEATURES, type UIFeatureFlags } from "@/config/uiFeatures"
 import { analyzeBriefDetails } from "@/config/briefDetails"
 import { BeforeAfterSlider } from "@/components/ui/BeforeAfterSlider"
 import { formatBriefMarkdown, refinePrompt, type RefinedBrief } from "@/lib/refineApi"
@@ -130,6 +130,8 @@ export interface MosaicPromptTemplateProps {
   enableRefinement?: boolean
   /** Hide attachment controls when the submit handler does not process uploads. */
   attachmentsEnabled?: boolean
+  /** Optional per-instance overrides for UI_FEATURES flags. */
+  featureFlags?: Partial<UIFeatureFlags>
   className?: string
 }
 
@@ -565,12 +567,14 @@ export default function MosaicPromptTemplate({
   accent = "ice",
   height = "100svh",
   attachmentsEnabled = true,
+  featureFlags,
   onSubmit,
   onGetStarted,
   onPlanSelect,
   enableRefinement = false,
   className,
 }: MosaicPromptTemplateProps) {
+  const uiFeatures = React.useMemo(() => resolveUiFeatures(featureFlags), [featureFlags])
   const reduced = useReducedMotion()
   const uid = React.useId().replace(/[^a-zA-Z0-9_-]/g, "")
   const tone = ACCENTS[accent] || ACCENTS.ice
@@ -2360,7 +2364,7 @@ export default function MosaicPromptTemplate({
                           </article>
                         ))}
                       </div>
-                      {(brief.acceptance_criteria?.length || 0) > 0 && (
+                      {uiFeatures.showAcceptanceChecklist && (brief.acceptance_criteria?.length || 0) > 0 && (
                         <section className="mpt-acceptance mpt-enter" aria-labelledby="mpt-acceptance-title">
                           <h2 id="mpt-acceptance-title">Acceptance checklist · confirmed requirements</h2>
                           <p>Use these client-confirmed details to check the finished work.</p>
@@ -2382,7 +2386,7 @@ export default function MosaicPromptTemplate({
                           ))}
                         </section>
                       )}
-                      {brief.next_question && (
+                      {uiFeatures.showClientFollowUp && brief.next_question && (
                         <section className="mpt-follow-up mpt-enter" aria-labelledby="mpt-follow-up-title">
                           <h2 id="mpt-follow-up-title">Share-ready client follow-up</h2>
                           <p>Starts with the highest-priority unanswered question. Review the message before sharing it.</p>
