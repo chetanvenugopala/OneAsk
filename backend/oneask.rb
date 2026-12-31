@@ -476,7 +476,7 @@ module OneAsk
         raise ApiError.new(422, "validation_error", "question_overrides must map known checklist keys to non-empty questions of 500 characters or fewer.")
       end
       facts = mode == "fast" ? extract_facts_locally(source) : @extractor.call(source)
-      facts = [] unless facts.is_a?(Array)
+      raise ApiError.new(502, "extraction_failed", "The extraction service returned an invalid response.") unless facts.is_a?(Array)
       brief_id = SecureRandom.uuid
       timestamp = now
       with_db do |db|
@@ -939,8 +939,7 @@ module OneAsk
     end
 
     def follow_up_text(blocker)
-      choices = blocker[:choices].join(", ")
-      "Hi! I’m putting together your website brief. To unblock #{blocker[:label].downcase}, #{blocker[:question].downcase} You can choose one of these options: #{choices}. If you’re unsure, just reply “Not sure” and I’ll note it as an assumption for your review."
+      blocker[:question]
     end
 
     def fetch_deliverables(id)

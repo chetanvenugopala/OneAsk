@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { analyzeBriefDetails } from "../src/config/briefDetails.ts"
 import { resolveUiFeatures, UI_FEATURES } from "../src/config/uiFeatures.ts"
-import { formatBriefMarkdown, refinePrompt } from "../src/lib/refineApi.ts"
+import { formatBriefMarkdown, refineEndpoint, refinePrompt } from "../src/lib/refineApi.ts"
 
 // Minimal in-memory window shim for Node tests.
 function installWindowShim() {
@@ -68,6 +68,11 @@ test("formatBriefMarkdown produces structured markdown with original notes", () 
   assert.match(md, /# OneAsk Brief/)
   assert.match(md, /## Goal\nLaunch online ordering/)
   assert.match(md, /## Original notes\n> Need a bakery site/)
+})
+
+test("refinement uses the configured API origin", () => {
+  assert.equal(refineEndpoint("https://api.oneask.example/"), "https://api.oneask.example/api/refine")
+  assert.equal(refineEndpoint(""), "/api/refine")
 })
 
 test("refinePrompt parses valid responses and surfaces structured errors", async () => {

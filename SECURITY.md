@@ -6,7 +6,7 @@ Thank you for helping keep OneAsk safe for everyone. We welcome coordinated, pri
 
 - **Scoped access controls:** Developer endpoints (`/api/briefs*`) require an `Authorization: Bearer` token (`ONEASK_ADMIN_TOKEN`, minimum 32 bytes when starting the Ruby server) validated via byte-wise comparison (`secure_equal?`).
 - **Request bounds and validation:** JSON request payloads are capped at 1 MB (`BoundedHTTPRequest` and `parse_json`), and string fields enforce strict length limits (`source_text`: 20,000 chars, `/api/refine` `prompt`: 8,000 chars, `question_overrides`: 500 chars for known checklist keys).
-- **Parameterized database queries:** SQLite operations use parameterized placeholders (`?`) with `PRAGMA foreign_keys = ON`.
+- **Parameterized database queries:** SQLite and PostgreSQL operations use parameterized queries; SQLite also enables `PRAGMA foreign_keys = ON`.
 - **Rate limiting and transport checks:** Public brief creation (`/api/public/briefs`) and `/api/refine` enforce in-memory per-client rate limits with `429 Retry-After` responses. Configured `OPENAI_BASE_URL` endpoints must use HTTPS unless targeting a loopback address for local development, and upstream AI calls enforce connect and read timeouts.
 - **Browser and local server safeguards:** The local Ruby server binds to `127.0.0.1` by default, applies an origin allowlist for CORS, and sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. The React UI renders text with standard JSX escaping (no `dangerouslySetInnerHTML` or `innerHTML`) and opens external links with `rel="noreferrer"`.
 
@@ -15,7 +15,7 @@ Thank you for helping keep OneAsk safe for everyone. We welcome coordinated, pri
 - **Backend-only secrets:** `ONEASK_ADMIN_TOKEN` and `OPENAI_API_KEY` are read solely from backend environment variables and are never included in frontend bundles.
 - **Repository hygiene and file permissions:** `.gitignore` excludes `.env`, `.env.*` (except `!.env.example`), `backend/data/`, `node_modules`, and `dist`. Local SQLite directories and database files are created with restricted permissions (`0700` and `0600`).
 - **Pre-request PII masking:** Before sending user text to an external OpenAI-compatible provider, `mask_personal_data` replaces detected email/UPI-like identifiers and 10+ digit phone numbers with temporary tokens and restores them locally after parsing.
-- **Browser-local convenience data:** Drafts, checklist progress, question overrides, and saved question templates are stored in browser `localStorage` on your device. Follow-up drafts are never sent automatically; copying or opening them is user-initiated.
+- **Browser storage:** OneAsk does not persist drafts or checklist progress in `localStorage` or `sessionStorage`. Briefs submitted to the API are stored by its configured database. Follow-up questions are generated for the developer to review; OneAsk does not send them automatically.
 
 ## Reporting a Vulnerability
 

@@ -8,6 +8,7 @@ const API_BASE_URL = (import.meta.env.VITE_ONEASK_API_URL || "").replace(/\/+$/,
 type ServiceStatus = {
   state: "checking" | "ready" | "unavailable"
   message: string
+  refinementAvailable: boolean
 }
 
 type HealthyResponse = {
@@ -105,12 +106,13 @@ export default function Demo() {
   const [serviceStatus, setServiceStatus] = React.useState<ServiceStatus>({
     state: "checking",
     message: "Checking API and database…",
+    refinementAvailable: false,
   })
 
   const checkService = React.useCallback(async () => {
     const controller = new AbortController()
     const timeout = window.setTimeout(() => controller.abort(), 5_000)
-    setServiceStatus({ state: "checking", message: "Checking API and database…" })
+    setServiceStatus({ state: "checking", message: "Checking API and database…", refinementAvailable: false })
 
     try {
       const response = await fetch(`${API_BASE_URL}/api/health`, { signal: controller.signal })
@@ -124,11 +126,13 @@ export default function Demo() {
       setServiceStatus({
         state: "ready",
         message: `API and ${database.adapter} database connected · schema v${database.schema_version} · ${capabilities.extraction === "ai" ? "AI extraction" : "local extraction"}${capabilities.prompt_refinement ? " and refinement enabled" : ""}`,
+        refinementAvailable: capabilities.prompt_refinement,
       })
     } catch {
       setServiceStatus({
         state: "unavailable",
         message: "The API or database could not be reached. Check the backend and retry.",
+        refinementAvailable: false,
       })
     } finally {
       window.clearTimeout(timeout)
@@ -212,7 +216,7 @@ export default function Demo() {
       pricingLede="Pick an example and watch it become a clear brief."
       currency=""
       footerNote="Clear briefs. Better builds."
-      enableRefinement
+      enableRefinement={serviceStatus.state === "ready" && serviceStatus.refinementAvailable}
     />
   )
 }

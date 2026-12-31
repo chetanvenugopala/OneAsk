@@ -21,6 +21,11 @@ export type RefineApiError = {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000
+const CONFIGURED_API_BASE_URL = import.meta.env?.VITE_ONEASK_API_URL || ""
+
+export function refineEndpoint(baseUrl = CONFIGURED_API_BASE_URL): string {
+  return `${baseUrl.replace(/\/+$/, "")}/api/refine`
+}
 
 export function formatBriefMarkdown(original: string, result: RefinedBrief): string {
   const parts: string[] = []
@@ -61,7 +66,7 @@ export async function refinePrompt(
   }
 
   try {
-    const res = await fetch("/api/refine", {
+    const res = await fetch(refineEndpoint(), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt }),
@@ -126,7 +131,7 @@ export async function refinePrompt(
     if ((err as { name?: string })?.name === "AbortError") throw err
     const networkErr: RefineApiError = {
       code: "network_error",
-      message: "Could not reach the OneAsk backend. Make sure the Ruby server is running on port 8000.",
+      message: "Could not reach the OneAsk backend. Check the API URL and server availability, then try again.",
       status: 0,
       retryable: true,
     }

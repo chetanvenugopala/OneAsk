@@ -621,6 +621,7 @@ export default function MosaicPromptTemplate({
   const [tapRipple, setTapRipple] = React.useState(null as { x: number; y: number; key: number } | null)
   const [refined, setRefined] = React.useState(null as RefinedBrief | null)
   const [refineFailed, setRefineFailed] = React.useState(false)
+  const [refineError, setRefineError] = React.useState("")
   const [emptyError, setEmptyError] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
   const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done")
@@ -759,6 +760,7 @@ export default function MosaicPromptTemplate({
     const controller = new AbortController()
     abortRef.current = controller
     setRefineFailed(false)
+    setRefineError("")
     setEmptyError(false)
     setRefined(null)
     setCopied(false)
@@ -791,6 +793,10 @@ export default function MosaicPromptTemplate({
         if (controller.signal.aborted) return
         if ((err as { name?: string })?.name === "AbortError") return
         setRefineFailed(true)
+        const message = err && typeof err === "object" && "message" in err && typeof err.message === "string"
+          ? err.message
+          : "Prompt refinement is unavailable right now."
+        setRefineError(message)
         if (!onSubmit) {
           buildTl.current?.kill()
           window.clearTimeout(morphTimer.current)
@@ -2116,7 +2122,10 @@ export default function MosaicPromptTemplate({
                       onChange={(e) => {
                         setPrompt(e.target.value)
                         if (emptyError) setEmptyError(false)
-                        if (refineFailed) setRefineFailed(false)
+                        if (refineFailed) {
+                          setRefineFailed(false)
+                          setRefineError("")
+                        }
                         setSubmitError("")
                         if (UI_FEATURES.reactiveMosaic && !reduced) mixRef.current.rippleAt = performance.now()
                       }}
@@ -2300,6 +2309,11 @@ export default function MosaicPromptTemplate({
                     ) : (
                       <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
                     )}
+                    {refineFailed && (
+                      <p className="mpt-refine-notice mpt-enter" role="status">
+                        Prompt refinement failed, but your extracted brief is still ready. {refineError}
+                      </p>
+                    )}
                     <div className="mpt-done-actions mpt-enter">
                       {refined && (
                         <>
@@ -2470,7 +2484,7 @@ export default function MosaicPromptTemplate({
             )}
             {refineFailed && phase === "idle" && (
               <p className="mpt-empty-msg" role="alert">
-                Couldn&apos;t refine. Press Enter to try again.
+                {refineError || "Couldn&apos;t refine. Press Enter to try again."}
               </p>
             )}
           </div>
@@ -2679,6 +2693,7 @@ const MPT_CSS = `
 .mpt-px.is-lit{fill:var(--mpt-a2);transition:fill .25s ease}
 .mpt-follow-up label{display:grid;gap:5px;margin:10px 0;color:#c9ccd5;font-size:13px}
 .mpt-follow-up select,.mpt-follow-up textarea{width:100%;padding:9px 10px;border:1px solid rgba(255,255,255,.16);border-radius:9px;background:#111216;color:#f3f3f6;font:inherit}
+.mpt-refine-notice{margin:12px 0;color:#f4c27a;font-size:13px;line-height:1.5}
 
 .mpt-composer-wrap{width:min(720px,100%);display:flex;flex-direction:column;align-items:center;gap:14px}
 .mpt-composer{--mx:50%;--my:0%;position:relative;width:100%;border-radius:26px;padding:22px 18px 16px 24px;background:var(--mpt-glass);backdrop-filter:blur(26px) saturate(150%);-webkit-backdrop-filter:blur(26px) saturate(150%);box-shadow:inset 0 0 0 1px var(--mpt-line),inset 0 1px 0 rgba(255,255,255,.08),0 24px 70px rgba(0,0,0,.5);transition:box-shadow .35s ease}

@@ -383,6 +383,26 @@ class OneAskBackendTest < Minitest::Test
     assert_nil purpose["evidence_quote"]
   end
 
+  def test_invalid_extractor_response_fails_without_creating_a_brief
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "invalid-extractor.sqlite3"),
+      admin_token: ADMIN,
+      extractor: ->(_source) { { "unexpected" => "object" } }
+    )
+
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", { "Authorization" => "Bearer #{ADMIN}" },
+      JSON.generate(source_text: SOURCE)
+    ))
+    db = SQLite3::Database.new(File.join(@directory, "invalid-extractor.sqlite3"))
+
+    assert_equal 502, status
+    assert_equal "extraction_failed", payload.dig("error", "code")
+    assert_equal 0, db.get_first_value("SELECT COUNT(*) FROM briefs")
+  ensure
+    db&.close
+  end
+
   def test_local_extraction_processes_common_brief_details_without_provider
     source = [
       "We run a bakery and need an online store with checkout.",
@@ -662,7 +682,7 @@ class OneAskBackendTest < Minitest::Test
     brief = create_brief
     status, follow_up = json_response(request("POST", "/api/briefs/#{brief['id']}/follow-up"))
     assert_equal 201, status
-    assert_includes follow_up.fetch("draft"), "audience"
+    assert_equal "Who is the website mainly for?", follow_up.fetch("draft")
 
     pdf_status, headers, pdf = request("GET", "/api/briefs/#{brief['id']}/export.pdf")
     assert_equal 409, pdf_status
