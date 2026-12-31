@@ -18,7 +18,6 @@ class OneAskBackendTest < Minitest::Test
     @app = OneAsk::App.new(
       db_path: @db_path,
       admin_token: ADMIN,
-      public_app_url: "http://localhost:5173",
       extractor: ->(_source) {
         [{ "key" => "purpose", "value" => "Booking website", "quote" => SOURCE, "status" => "confirmed" }]
       }
@@ -43,12 +42,6 @@ class OneAskBackendTest < Minitest::Test
     status, payload = json_response(request("POST", "/api/briefs", data: { source_text: SOURCE }))
     assert_equal 201, status
     payload.fetch("brief")
-  end
-
-  def create_share_token(brief_id)
-    status, payload = json_response(request("POST", "/api/briefs/#{brief_id}/share-link"))
-    assert_equal 201, status
-    payload.fetch("token")
   end
 
   def test_health_is_public_and_developer_routes_require_a_token
@@ -103,8 +96,9 @@ class OneAskBackendTest < Minitest::Test
     OneAsk::App.new(db_path: @db_path, admin_token: ADMIN)
     db = SQLite3::Database.new(@db_path)
 
-    assert_equal 2, db.get_first_value("PRAGMA user_version")
+    assert_equal 3, db.get_first_value("PRAGMA user_version")
     assert_equal 1, db.get_first_value("SELECT COUNT(*) FROM briefs WHERE id = ?", [brief.fetch("id")])
+    assert_empty db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('share_links', 'answers', 'question_prompts')")
   ensure
     db&.close
   end
@@ -150,41 +144,18 @@ class OneAskBackendTest < Minitest::Test
     assert_equal "application/json; charset=utf-8", response.headers["Content-Type"]
   end
 
-  def test_vercel_dynamic_client_link_handler_uses_request_path
-    status, created = json_response(@app.call(
-      "POST", "/api/public/briefs", {},
-      JSON.generate(source_text: SOURCE), "127.0.0.1"
-    ))
-    assert_equal 201, status
-
-    handler = OneAsk::VercelHandler.build(app: @app)
-    request = Struct.new(:request_method, :header, :body, :path).new(
-      "GET", {}, nil, "/api/client-links/#{created.fetch('client_token')}"
-    )
-    response = Struct.new(:status, :headers, :body) do
-      def []=(key, value)
-        headers[key] = value
-      end
-    end.new(nil, {}, nil)
-
-    handler.call(request, response)
-    payload = JSON.parse(response.body)
-    assert_equal 200, response.status
-    assert_equal "audience", payload.dig("question", "key")
-  end
-
-  def test_public_brief_creates_a_client_questionnaire_link
+  def test_public_brief_returns_the_next_question_without_a_client_link
     status, payload = json_response(@app.call(
       "POST", "/api/public/briefs", {},
       JSON.generate(source_text: SOURCE), "127.0.0.1"
     ))
 
     assert_equal 201, status
-    assert_match(/\A[A-Za-z0-9_-]{40,}\z/, payload.fetch("client_token"))
-    assert_match(%r{\Ahttp://localhost:5173/\?client_token=}, payload.fetch("client_url"))
-    client_status, client_view = json_response(request("GET", "/api/client-links/#{payload.fetch('client_token')}"))
-    assert_equal 200, client_status
-    assert_equal "audience", client_view.dig("question", "key")
+    assert_equal "audience", payload.dig("brief", "next_question", "key")
+    assert_equal "Who is the website mainly for?", payload.dig("brief", "next_question", "question")
+    refute payload.key?("client_token")
+    refute payload.key?("client_url")
+    assert_equal 404, @app.call("GET", "/api/client-links/old-token")[0]
   end
 
   def test_fast_brief_mode_uses_local_rules_and_rejects_unknown_modes
@@ -438,24 +409,6 @@ class OneAskBackendTest < Minitest::Test
     previous_api_key.nil? ? ENV.delete("OPENAI_API_KEY") : ENV["OPENAI_API_KEY"] = previous_api_key
   end
 
-  def test_natural_language_uncertainty_answers_become_assumptions
-    brief = create_brief
-    token = create_share_token(brief["id"])
-
-    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience", answer: "I'm not sure who the audience is yet."
-    }))
-
-    assert_equal 200, status
-    assert_equal ["audience"], payload.dig("client_view", "pending_approvals").map { |item| item["key"] }
-    item = payload.dig("client_view", "pending_approvals").first
-    assert_equal "I'm not sure who the audience is yet.", item["value"]
-    db = SQLite3::Database.new(@db_path)
-    assert_equal 1, db.get_first_value("SELECT not_sure FROM answers WHERE brief_id = ? AND item_key = ?", [brief["id"], "audience"])
-  ensure
-    db&.close
-  end
-
   def test_item_update_rolls_back_if_brief_metadata_update_fails
     brief = create_brief
     original_updated_at = brief["updated_at"]
@@ -475,6 +428,36 @@ class OneAskBackendTest < Minitest::Test
     assert_equal original_updated_at, updated["updated_at"]
   ensure
     db&.close unless db&.closed?
+  end
+
+  def test_developer_can_approve_assumptions_without_a_client_questionnaire
+    app = OneAsk::App.new(
+      db_path: File.join(@directory, "assumption-approval.sqlite3"),
+      admin_token: ADMIN,
+      extractor: ->(_source) {
+        [{ "key" => "audience", "value" => "Local families", "quote" => "Maybe local families", "status" => "assumption" }]
+      }
+    )
+    headers = { "Authorization" => "Bearer #{ADMIN}" }
+    status, payload = json_response(app.call(
+      "POST", "/api/briefs", headers, JSON.generate(source_text: "Maybe local families")
+    ))
+    assert_equal 201, status
+    brief_id = payload.dig("brief", "id")
+
+    status, invalid = json_response(app.call(
+      "PATCH", "/api/briefs/#{brief_id}/items/audience", headers,
+      JSON.generate(approved: "yes")
+    ))
+    assert_equal 422, status
+    assert_equal "validation_error", invalid.dig("error", "code")
+
+    status, updated = json_response(app.call(
+      "PATCH", "/api/briefs/#{brief_id}/items/audience", headers,
+      JSON.generate(approved: true, reviewed: true)
+    ))
+    assert_equal 200, status
+    assert_equal true, updated.dig("item", "approved")
   end
 
   def test_configured_llm_extraction_uses_provider_and_keeps_exact_quote
@@ -639,218 +622,6 @@ class OneAskBackendTest < Minitest::Test
     previous&.each { |key, value| value.nil? ? ENV.delete(key) : ENV[key] = value }
   end
 
-  def test_share_token_is_hashed_and_answers_advance_one_question_at_a_time
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    db = SQLite3::Database.new(@db_path)
-    stored_hash = db.get_first_value("SELECT token_hash FROM share_links WHERE brief_id = ?", [brief["id"]])
-    db.close
-    refute_equal token, stored_hash
-
-    status, view = json_response(request("GET", "/api/client-links/#{token}"))
-    assert_equal 200, status
-    assert_equal "audience", view.dig("question", "key")
-
-    status, answer = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience", answer: "Not sure"
-    }))
-    assert_equal 200, status
-    assert_equal ["audience"], answer.dig("client_view", "pending_approvals").map { |item| item["key"] }
-    assert_equal "pages", answer.dig("client_view", "question", "key")
-
-    status, rejected = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
-      status: "assumption", value: "Not sure", approved: true
-    }))
-    assert_equal 422, status
-    assert_equal "validation_error", rejected.dig("error", "code")
-
-    status, rejected = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
-      status: "confirmed", value: "Not sure", evidence_quote: "Not sure"
-    }))
-    assert_equal 422, status
-    assert_equal "uncertain_evidence", rejected.dig("error", "code")
-
-    status, approval = json_response(request("POST", "/api/client-links/#{token}/approvals", data: {
-      key: "audience", correction: "Local families interested in custom cakes"
-    }))
-    assert_equal 200, status
-    assert_equal true, approval["corrected"]
-    assert_equal "Local families interested in custom cakes", approval.dig("client_view", "pending_approvals", 0, "value")
-    assert_equal "pages", approval.dig("client_view", "question", "key")
-
-    status, approval = json_response(request("POST", "/api/client-links/#{token}/approvals", data: {
-      key: "audience", approved: true
-    }))
-    assert_equal 200, status
-    assert_empty approval.dig("client_view", "pending_approvals")
-
-    status, reviewed = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
-      reviewed: true
-    }))
-    assert_equal 200, status
-    assert_equal true, reviewed.dig("item", "approved")
-    assert_nil reviewed.dig("item", "evidence_quote")
-  end
-
-  def test_brief_versions_keep_before_and_after_client_answer_snapshots
-    brief = create_brief
-    token = create_share_token(brief["id"])
-
-    initial_status, initial = json_response(request("GET", "/api/briefs/#{brief['id']}/versions"))
-    assert_equal 200, initial_status
-    assert_equal 1, initial.fetch("versions").length
-    assert_equal "brief_created", initial.dig("versions", 0, "action")
-    assert_nil initial.dig("versions", 0, "before")
-    assert_equal 1, initial.dig("versions", 0, "version")
-
-    answer_status, = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience", answer: "Local families"
-    }))
-    assert_equal 200, answer_status
-
-    history_status, history = json_response(request("GET", "/api/briefs/#{brief['id']}/versions"))
-    assert_equal 200, history_status
-    answer_version = history.fetch("versions").last
-    assert_equal 2, answer_version.fetch("version")
-    assert_equal "client_answered", answer_version.fetch("action")
-    assert_equal "client", answer_version.fetch("actor")
-    assert_equal "missing", answer_version.dig("before", "items").find { |item| item["key"] == "audience" }.fetch("status")
-    assert_equal "confirmed", answer_version.dig("after", "items").find { |item| item["key"] == "audience" }.fetch("status")
-  end
-
-  def test_answer_cannot_skip_the_current_highest_priority_gap
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "pages", answer: "Home and contact"
-    }))
-    assert_equal 409, status
-    assert_equal "not_current_question", payload.dig("error", "code")
-  end
-
-  def test_client_answer_rejects_non_string_values
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience", answer: { answer: "Local families" }
-    }))
-
-    assert_equal 422, status
-    assert_equal "validation_error", payload.dig("error", "code")
-    assert_equal "answer must be a string.", payload.dig("error", "message")
-  end
-
-  def test_client_answer_reports_missing_answer
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    status, payload = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience"
-    }))
-
-    assert_equal 422, status
-    assert_equal "answer is required.", payload.dig("error", "message")
-  end
-
-  def test_client_link_routes_share_the_public_rate_limit
-    app = OneAsk::App.new(
-      db_path: File.join(@directory, "rate-limited-client.sqlite3"),
-      admin_token: ADMIN,
-      extractor: ->(_source) { [] },
-      rate_limiter: OneAsk::RateLimiter.new(max_requests: 1, window_seconds: 60)
-    )
-    headers = { "Authorization" => "Bearer #{ADMIN}" }
-    status, payload = json_response(app.call(
-      "POST", "/api/briefs", headers, JSON.generate(source_text: SOURCE)
-    ))
-    assert_equal 201, status
-    brief_id = payload.dig("brief", "id")
-    _, link = json_response(app.call("POST", "/api/briefs/#{brief_id}/share-link", headers))
-    token = link.fetch("token")
-
-    assert_equal 200, app.call("GET", "/api/client-links/#{token}", {}, nil, "198.51.100.40")[0]
-    limited_status, limited_headers, limited_body =
-      app.call("GET", "/api/client-links/#{token}", {}, nil, "198.51.100.40")
-
-    assert_equal 429, limited_status
-    assert_operator limited_headers["Retry-After"].to_i, :>=, 1
-    assert_equal "rate_limited", JSON.parse(limited_body).dig("error", "code")
-  end
-
-  def test_no_reply_sweeper_creates_one_draft_for_the_overdue_current_question
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    status, view = json_response(request("GET", "/api/client-links/#{token}"))
-    assert_equal 200, status
-    assert_equal "audience", view.dig("question", "key")
-
-    previous_delay = ENV["ONEASK_FOLLOW_UP_AFTER_HOURS"]
-    ENV["ONEASK_FOLLOW_UP_AFTER_HOURS"] = "72"
-    db = SQLite3::Database.new(@db_path)
-    db.execute("UPDATE question_prompts SET first_shown_at = ? WHERE brief_id = ? AND item_key = ?",
-               [(Time.now.utc - 73 * 3_600).iso8601, brief["id"], "audience"])
-    db.close
-
-    assert_equal 1, @app.generate_due_follow_ups
-    assert_equal 0, @app.generate_due_follow_ups
-    status, payload = json_response(request("GET", "/api/briefs/#{brief['id']}/follow-ups"))
-    assert_equal 200, status
-    assert_equal 1, payload.fetch("follow_ups").length
-    assert_equal "audience", payload.dig("follow_ups", 0, "item_key")
-    assert_includes payload.dig("follow_ups", 0, "draft"), "To unblock target audience"
-  ensure
-    db&.close unless db&.closed?
-    previous_delay.nil? ? ENV.delete("ONEASK_FOLLOW_UP_AFTER_HOURS") : ENV["ONEASK_FOLLOW_UP_AFTER_HOURS"] = previous_delay
-  end
-
-  def test_concurrent_client_answers_do_not_skip_a_question
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    ready = Queue.new
-    release = Queue.new
-    threads = 2.times.map do
-      Thread.new do
-        ready << true
-        release.pop
-        request("POST", "/api/client-links/#{token}/answers", data: {
-          key: "audience", answer: "Local families"
-        })[0]
-      end
-    end
-    2.times { ready.pop }
-    2.times { release << true }
-    assert_equal [200, 409], threads.map(&:value).sort
-  end
-
-  def test_client_answer_can_be_used_as_evidence_in_developer_review
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    status, = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience", answer: "Local families"
-    }))
-    assert_equal 200, status
-
-    status, payload = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/audience", data: {
-      status: "confirmed", value: "Local families", evidence_quote: "Local families"
-    }))
-    assert_equal 200, status
-    assert_equal "Local families", payload.dig("item", "evidence_quote")
-  end
-
-  def test_client_answer_cannot_be_reused_as_evidence_for_another_item
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    status, = json_response(request("POST", "/api/client-links/#{token}/answers", data: {
-      key: "audience", answer: "Local families"
-    }))
-    assert_equal 200, status
-
-    status, payload = json_response(request("PATCH", "/api/briefs/#{brief['id']}/items/pages", data: {
-      status: "confirmed", value: "Local families", evidence_quote: "Local families"
-    }))
-    assert_equal 422, status
-    assert_equal "evidence_required", payload.dig("error", "code")
-  end
-
   def test_follow_up_and_pdf_export_are_available
     brief = create_brief
     status, follow_up = json_response(request("POST", "/api/briefs/#{brief['id']}/follow-up"))
@@ -900,15 +671,6 @@ class OneAskBackendTest < Minitest::Test
     assert_includes pdf, "%%EOF"
     xref_offset = pdf.match(/startxref\n(\d+)/)[1].to_i
     assert_equal pdf.index("xref\n"), xref_offset
-  end
-
-  def test_invalid_or_revoked_client_links_are_not_usable
-    brief = create_brief
-    token = create_share_token(brief["id"])
-    assert_equal 200, request("DELETE", "/api/briefs/#{brief['id']}/share-link")[0]
-    status, payload = json_response(request("GET", "/api/client-links/#{token}"))
-    assert_equal 404, status
-    assert_equal "client_link_not_found", payload.dig("error", "code")
   end
 
   def test_refine_validates_input_and_rate_limits

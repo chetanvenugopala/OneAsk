@@ -4,7 +4,7 @@
 
 OneAsk turns unstructured client website requests into structured, evidence-backed briefs. A user types or picks an example request in the browser, gets live local feedback on missing details (budget, timeline, audience, goal), and submits the request to a Ruby backend.
 
-The backend extracts checklist items (via local regex rules or an optional OpenAI-compatible API), verifies that confirmed facts match client-provided text, stores the brief in SQLite, and issues a hashed client link so the client can answer the next missing question one at a time and approve assumptions. When an AI key is configured, the composer also refines the prompt into structured Markdown and displays a before-and-after comparison slider.
+The backend extracts checklist items (via local regex rules or an optional OpenAI-compatible API), verifies that confirmed facts match the original project notes, and stores the brief in SQLite. The composer highlights the next missing question for the user to ask directly. When an AI key is configured, the composer also refines the prompt into structured Markdown and displays a before-and-after comparison slider.
 
 ## System Architecture
 
@@ -16,7 +16,7 @@ flowchart LR
   Vercel["Vercel Functions (api/*.rb via vercel_handler.rb)"] --> App
   App -->|"Parameterized SQL"| DB[("SQLite Database")]
   App -->|"HTTPS + masked PII (when OPENAI_API_KEY is set)"| OpenAI["OpenAI-Compatible API (OPENAI_BASE_URL)"]
-  FE -->|"User-initiated follow-up link"| WA["WhatsApp Web (wa.me)"]
+  FE -->|"User-initiated follow-up message"| WA["WhatsApp Web (wa.me)"]
 ```
 
 ## Request Flow
@@ -44,23 +44,21 @@ sequenceDiagram
   else Fast mode or no API key for brief extraction
     API->>API: extract_facts_locally(source)
   end
-  API->>DB: Insert brief, items, deliverables, version and link hash
-  API-->>UI: Return extracted brief + client_url and refined result
-  UI-->>User: Show timeline, evidence brief, checklist, slider and share link
+  API->>DB: Insert brief, items, deliverables and version
+  API-->>UI: Return extracted brief and refined result
+  UI-->>User: Show evidence brief, checklist, next question and slider
 ```
 
 ## Frontend Components
 
 ```mermaid
 flowchart TD
-  Main["main.tsx (React Root)"] --> App["App.tsx (Route Switch + /api/public/briefs)"]
-  App -->|"?client_token present"| CQ["ClientQuestionnaire.tsx (Sequential Q and A + Approvals)"]
-  App -->|"Default landing view"| MPT["MosaicPromptTemplate (WebGL Sky, GSAP and Composer)"]
+  Main["main.tsx (React Root)"] --> App["App.tsx (/api/public/briefs)"]
+  App --> MPT["MosaicPromptTemplate (WebGL Sky, GSAP and Composer)"]
   MPT -->|"Feature toggles"| Flags["uiFeatures.ts"]
   MPT -->|"Live keyword scoring"| Details["briefDetails.ts"]
   MPT -->|"Refinement and .md export"| Refine["refineApi.ts"]
   MPT -->|"Original vs refined view"| Slider["BeforeAfterSlider.tsx"]
-  App -->|"Same-origin client URL"| URLUtil["clientQuestionnaireUrl.ts"]
 ```
 
 ## Project Structure
@@ -72,14 +70,9 @@ OneAsk/
 │   ├── refine.rb                       # POST /api/refine handler
 │   ├── public/
 │   │   └── briefs.rb                   # POST /api/public/briefs handler
-│   └── client-links/
-│       ├── [token].rb                  # GET /api/client-links/:token handler
-│       └── [token]/
-│           ├── answers.rb              # POST client answer handler
-│           └── approvals.rb            # POST assumption approval or correction handler
 ├── backend/                            # Ruby API service and persistence layer
 │   ├── oneask.rb                       # Core OneAsk::App router, SQLite schema, AI/local extraction, rate limiter and PDF export
-│   ├── server.rb                       # Local WEBrick server, CORS/security headers and overdue follow-up sweeper
+│   ├── server.rb                       # Local WEBrick server and CORS/security headers
 │   ├── http_server.rb                  # Streaming 1 MB body-size guard for WEBrick requests
 │   └── vercel_handler.rb               # Request/response adapter mapping Vercel handlers to OneAsk::App
 ├── docs/                               # Project documentation
@@ -90,10 +83,8 @@ OneAsk/
 ├── src/                                # React + TypeScript frontend
 │   ├── main.tsx                        # React mount point with global styles
 │   ├── index.css                       # Tailwind CSS v4 import and theme variables
-│   ├── App.tsx                         # Switches composer vs client questionnaire and calls /api/public/briefs
+│   ├── App.tsx                         # Brief composer and /api/public/briefs integration
 │   ├── components/
-│   │   ├── ClientQuestionnaire.tsx     # Client-facing one-question-at-a-time form and assumption approval UI
-│   │   ├── client-questionnaire.css    # Styles for the client questionnaire page
 │   │   └── ui/
 │   │       ├── BeforeAfterSlider.tsx   # Pointer and keyboard slider comparing original prompt and refined brief
 │   │       └── mosaic-prompt-template.tsx # Main UI shell, WebGL shader sky, GSAP motion, composer, results and drafts
@@ -103,7 +94,6 @@ OneAsk/
 │   ├── demos/
 │   │   └── demo-ember.tsx              # Standalone ember-accent example usage of MosaicPromptTemplate
 │   └── lib/
-│       ├── clientQuestionnaireUrl.ts   # Helper constructing same-origin ?client_token= URLs
 │       └── refineApi.ts                # POST /api/refine client with timeout/abort handling and Markdown builder
 ├── test/                               # Automated backend and frontend tests
 │   ├── backend_test.rb                 # Minitest suite for API routes, SQLite migrations, concurrency and PDF export
@@ -124,11 +114,11 @@ OneAsk/
 
 | Layer | Choices in Code | Design Decisions |
 |---|---|---|
-| **Frontend UI** | React 18, TypeScript, Vite 6, Tailwind CSS v4 | Single-app switch between composer and `?client_token=` view avoids extra router dependencies. |
+| **Frontend UI** | React 18, TypeScript, Vite 6, Tailwind CSS v4 | Single-app brief composer and follow-up question view. |
 | **Motion & Visuals** | Custom WebGL shader background, GSAP + ScrollTrigger, inline SVG pixel font | Keeps visuals self-contained in `mosaic-prompt-template.tsx` with reduced-motion and coarse-pointer fallbacks. |
 | **Feature Toggles** | Static flags in `src/config/uiFeatures.ts` | Separates composer enhancements (chips, meter, pixel morph, slider, reactive mosaic) so each can be disabled cleanly. |
 | **Client State** | React state and browser `localStorage` | Stores request drafts, acceptance checklist state, and up to 30 reusable question templates locally per browser. |
 | **Backend API** | Ruby 3+, standard-library WEBrick + `Net::HTTP` | Zero framework overhead (`OneAsk::App`) shared identically between local WEBrick (`server.rb`) and Vercel Ruby functions (`vercel_handler.rb`). |
 | **Database** | SQLite (`sqlite3` gem) with `PRAGMA user_version` | Zero-config local file storage (`backend/data/oneask.sqlite3` locally, `/tmp/oneask.sqlite3` in serverless) storing briefs, items, snapshots, and deliverables. |
-| **Evidence & Privacy** | Regex extraction fallback, `OPENAI_API_KEY` integration, `mask_personal_data` | `confirmed` items require an exact verbatim quote match; common email/UPI/phone strings are masked before configured upstream AI calls; client tokens are stored as SHA-256 hashes. |
-| **Auth & Abuse Control** | Bearer `ONEASK_ADMIN_TOKEN`, `RateLimiter`, 1 MB payload cap | Admin routes are isolated behind `Authorization: Bearer`; public routes use in-memory per-client limits while developer routes remain API-only. |
+| **Evidence & Privacy** | Regex extraction fallback, `OPENAI_API_KEY` integration, `mask_personal_data` | `confirmed` items require an exact verbatim quote match; common email/UPI/phone strings are masked before configured upstream AI calls. |
+| **Auth & Abuse Control** | Bearer `ONEASK_ADMIN_TOKEN`, `RateLimiter`, 1 MB payload cap | Admin routes are isolated behind `Authorization: Bearer`; public extraction and refinement use in-memory per-client limits. |

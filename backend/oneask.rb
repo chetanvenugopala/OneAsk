@@ -1,7 +1,6 @@
 require "json"
 require "base64"
 require "securerandom"
-require "digest"
 require "openssl"
 require "fileutils"
 require "ipaddr"
@@ -111,17 +110,14 @@ module OneAsk
     MAX_BODY_BYTES = 1_000_000
     MAX_SOURCE_CHARS = 20_000
     MAX_REFINE_CHARS = 8_000
-    MAX_ANSWER_CHARS = 2_000
     PUBLIC_BRIEF_LIMIT = 5
     PUBLIC_BRIEF_WINDOW_SECONDS = 900
     PUBLIC_BRIEF_MAX_CLIENTS = 10_000
 
     def initialize(db_path: ENV.fetch("ONEASK_DB_PATH", File.expand_path("data/oneask.sqlite3", __dir__)),
-                   admin_token: ENV["ONEASK_ADMIN_TOKEN"], public_app_url: ENV["ONEASK_PUBLIC_APP_URL"],
-                   extractor: nil, refiner: nil, rate_limiter: nil)
+                   admin_token: ENV["ONEASK_ADMIN_TOKEN"], extractor: nil, refiner: nil, rate_limiter: nil)
       @db_path = db_path
       @admin_token = admin_token
-      @public_app_url = public_app_url.to_s.sub(%r{/\z}, "")
       @database_url = ENV["ONEASK_DATABASE_URL"].to_s
       @extractor = extractor || method(:extract_facts)
       @refiner = refiner || method(:refine_prompt_with_llm)
@@ -146,7 +142,7 @@ module OneAsk
       segments = route_path.split("/").reject(&:empty?).map { |segment| segment.force_encoding(Encoding::UTF_8) }
       if method == "POST" && route_path == "/api/public/briefs"
         enforce_public_brief_limit!(client_ip)
-        return create_brief(parse_json(body), create_client_link: true)
+        return create_brief(parse_json(body))
       end
       if method == "POST" && route_path == "/api/briefs"
         require_admin(headers)
@@ -164,10 +160,6 @@ module OneAsk
           return response(200, { brief: fetch_brief(brief_id) })
         elsif segments[3] == "versions" && segments.length == 4 && method == "GET"
           return response(200, { versions: fetch_brief_versions(brief_id) })
-        elsif segments[3] == "share-link" && segments.length == 4 && method == "POST"
-          return create_share_link(brief_id)
-        elsif segments[3] == "share-link" && segments.length == 4 && method == "DELETE"
-          return revoke_share_link(brief_id)
         elsif segments[3] == "follow-up" && segments.length == 4 && method == "POST"
           return create_follow_up(brief_id)
         elsif segments[3] == "follow-ups" && segments.length == 4 && method == "GET"
@@ -185,22 +177,6 @@ module OneAsk
         end
       end
 
-      if segments[0, 2] == ["api", "client-links"] && segments.length >= 3
-        if (segments.length == 3 && method == "GET") ||
-           (segments.length == 4 && %w[answers approvals].include?(segments[3]) && method == "POST")
-          limited = rate_limit_response(client_ip)
-          return limited if limited
-        end
-        token = segments[2]
-        if segments.length == 3 && method == "GET"
-          return response(200, client_view(token))
-        elsif segments[3] == "answers" && segments.length == 4 && method == "POST"
-          return submit_client_answer(token, parse_json(body))
-        elsif segments[3] == "approvals" && segments.length == 4 && method == "POST"
-          return approve_assumption(token, parse_json(body))
-        end
-      end
-
       response(404, { error: { code: "not_found", message: "No API route matches this request." } })
     rescue ApiError => e
       response(e.status, { error: { code: e.code, message: e.message } })
@@ -209,44 +185,6 @@ module OneAsk
     rescue StandardError => e
       warn("OneAsk API error: #{e.class}: #{e.message}")
       response(500, { error: { code: "internal_error", message: "The server could not complete the request." } })
-    end
-
-    def generate_due_follow_ups
-      delay_hours = Float(ENV.fetch("ONEASK_FOLLOW_UP_AFTER_HOURS", "72"))
-      unless delay_hours.finite? && delay_hours.positive?
-        raise ArgumentError, "ONEASK_FOLLOW_UP_AFTER_HOURS must be a finite number greater than zero"
-      end
-      cutoff = (Time.now.utc - delay_hours * 3_600).iso8601
-      generated = 0
-      with_db do |db|
-        db.transaction(:immediate)
-        due = db.execute(<<~SQL, [cutoff])
-          SELECT p.brief_id, p.item_key, i.label, i.question, i.choices_json
-          FROM question_prompts p
-          JOIN brief_items i ON i.brief_id = p.brief_id AND i.key = p.item_key
-          JOIN share_links s ON s.brief_id = p.brief_id AND s.active = 1
-          WHERE i.status = 'missing'
-            AND p.first_shown_at IS NOT NULL
-            AND p.follow_up_created_at IS NULL
-            AND p.first_shown_at <= ?
-            AND i.key = (
-              SELECT current.key FROM brief_items current
-              WHERE current.brief_id = i.brief_id AND current.status = 'missing'
-              ORDER BY current.rank DESC LIMIT 1
-            )
-        SQL
-        due.each do |row|
-          item = { label: row["label"], question: row["question"], choices: JSON.parse(row["choices_json"]) }
-          timestamp = now
-          db.execute("INSERT INTO follow_ups(id, brief_id, item_key, draft, created_at) VALUES (?, ?, ?, ?, ?)",
-                     [SecureRandom.uuid, row["brief_id"], row["item_key"], follow_up_text(item), timestamp])
-          db.execute("UPDATE question_prompts SET follow_up_created_at = ? WHERE brief_id = ? AND item_key = ?",
-                     [timestamp, row["brief_id"], row["item_key"]])
-          generated += 1
-        end
-        db.commit
-      end
-      generated
     end
 
     private
@@ -312,7 +250,7 @@ module OneAsk
           db.transaction(:exclusive)
           version = db.respond_to?(:schema_version) ? db.schema_version : db.get_first_value("PRAGMA user_version").to_i
 
-          if version < 2
+          if version < 3
             db.execute_batch(<<~SQL)
               CREATE TABLE IF NOT EXISTS briefs (
                 id TEXT PRIMARY KEY,
@@ -335,20 +273,6 @@ module OneAsk
                 reviewed INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (brief_id, key)
               );
-              CREATE TABLE IF NOT EXISTS share_links (
-                brief_id TEXT PRIMARY KEY REFERENCES briefs(id) ON DELETE CASCADE,
-                token_hash TEXT NOT NULL UNIQUE,
-                active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL
-              );
-              CREATE TABLE IF NOT EXISTS answers (
-                id TEXT PRIMARY KEY,
-                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-                item_key TEXT NOT NULL,
-                answer TEXT NOT NULL,
-                not_sure INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-              );
               CREATE TABLE IF NOT EXISTS deliverables (
                 brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
                 key TEXT NOT NULL,
@@ -363,13 +287,6 @@ module OneAsk
                 item_key TEXT NOT NULL,
                 draft TEXT NOT NULL,
                 created_at TEXT NOT NULL
-              );
-              CREATE TABLE IF NOT EXISTS question_prompts (
-                brief_id TEXT NOT NULL REFERENCES briefs(id) ON DELETE CASCADE,
-                item_key TEXT NOT NULL,
-                first_shown_at TEXT,
-                follow_up_created_at TEXT,
-                PRIMARY KEY (brief_id, item_key)
               );
               CREATE TABLE IF NOT EXISTS brief_versions (
                 id TEXT PRIMARY KEY,
@@ -401,19 +318,15 @@ module OneAsk
                 ON brief_items(brief_id, status, approved);
               CREATE INDEX IF NOT EXISTS idx_brief_items_reviewed
                 ON brief_items(brief_id, reviewed);
-              CREATE INDEX IF NOT EXISTS idx_answers_evidence
-                ON answers(brief_id, item_key, answer, not_sure);
               CREATE INDEX IF NOT EXISTS idx_follow_ups_brief_created
                 ON follow_ups(brief_id, created_at DESC);
-              CREATE INDEX IF NOT EXISTS idx_question_prompts_due
-                ON question_prompts(first_shown_at, follow_up_created_at, item_key);
               CREATE INDEX IF NOT EXISTS idx_brief_versions_brief_number
                 ON brief_versions(brief_id, version_number);
             SQL
             if db.respond_to?(:set_schema_version)
-              db.set_schema_version(2)
+              db.set_schema_version(3)
             else
-              db.execute_batch("PRAGMA user_version = 2")
+              db.execute_batch("PRAGMA user_version = 3")
             end
           end
           db.commit
@@ -509,7 +422,7 @@ module OneAsk
       end
     end
 
-    def create_brief(payload, create_client_link: false)
+    def create_brief(payload)
       raw_source = payload["source_text"]
       if raw_source.nil? || (raw_source.is_a?(String) && raw_source.strip.empty?)
         raise ApiError.new(422, "validation_error", "source_text is required.")
@@ -550,12 +463,6 @@ module OneAsk
         db.commit
       end
       result = { brief: fetch_brief(brief_id), deliverables: fetch_deliverables(brief_id) }
-      if create_client_link
-        _status, _headers, link_json = create_share_link(brief_id)
-        link = JSON.parse(link_json)
-        result[:client_url] = link["client_url"]
-        result[:client_token] = link["token"]
-      end
       response(201, result)
     end
 
@@ -819,8 +726,7 @@ module OneAsk
           SELECT b.id, b.created_at, b.updated_at, b.approved_at,
                  (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.status = 'missing') AS missing_count,
                  (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.status = 'assumption' AND i.approved = 0) AS pending_approval_count,
-                 (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.reviewed = 0) AS unreviewed_count,
-                 EXISTS(SELECT 1 FROM share_links s WHERE s.brief_id = b.id AND s.active = 1) AS share_link_active
+                 (SELECT COUNT(*) FROM brief_items i WHERE i.brief_id = b.id AND i.reviewed = 0) AS unreviewed_count
           FROM briefs b
           #{cursor_filter}
           ORDER BY b.created_at DESC, b.id DESC
@@ -830,8 +736,7 @@ module OneAsk
         page = rows.first(limit).map do |row|
           { id: row["id"], status: status_for(row["missing_count"], row["pending_approval_count"], row["unreviewed_count"], row["approved_at"]),
             missing_count: row["missing_count"], pending_approval_count: row["pending_approval_count"],
-            unreviewed_count: row["unreviewed_count"],
-            share_link_active: row["share_link_active"] == 1, created_at: row["created_at"], updated_at: row["updated_at"] }
+            unreviewed_count: row["unreviewed_count"], created_at: row["created_at"], updated_at: row["updated_at"] }
         end
         last = rows[limit - 1]
         next_cursor = if has_more && last
@@ -898,134 +803,11 @@ module OneAsk
         reviewed: row["reviewed"] == 1 }
     end
 
-    def create_share_link(id)
-      fetch_brief(id)
-      token = SecureRandom.urlsafe_base64(32, false)
-      with_db do |db|
-        db.execute(
-          "INSERT INTO share_links(brief_id, token_hash, active, created_at) VALUES (?, ?, 1, ?) ON CONFLICT(brief_id) DO UPDATE SET token_hash = excluded.token_hash, active = 1, created_at = excluded.created_at",
-          [id, Digest::SHA256.hexdigest(token), now]
-        )
-      end
-      client_url = @public_app_url.empty? ? nil : "#{@public_app_url}/?client_token=#{URI.encode_www_form_component(token)}"
-      response(201, { token: token, client_url: client_url, api_url: "/api/client-links/#{token}",
-                     note: "The token is shown only in this response. Store it securely." })
-    end
-
-    def revoke_share_link(id)
-      with_db do |db|
-        brief_exists!(db, id)
-        link = db.execute("SELECT active FROM share_links WHERE brief_id = ?", [id]).first
-        raise ApiError.new(404, "share_link_not_found", "No share link exists for this brief.") unless link
-        db.execute("UPDATE share_links SET active = 0 WHERE brief_id = ?", [id])
-      end
-      response(200, { revoked: true })
-    end
-
-    def share_brief(token)
-      digest = Digest::SHA256.hexdigest(token)
-      with_db do |db|
-        link = db.execute("SELECT brief_id FROM share_links WHERE token_hash = ? AND active = 1", [digest]).first
-        raise ApiError.new(404, "client_link_not_found", "This client link is invalid or has been revoked.") unless link
-        link["brief_id"]
-      end
-    end
-
-    def client_view(token)
-      id = share_brief(token)
-      brief = fetch_brief(id)
-      items = brief[:items]
-      next_question = items.find { |item| item[:status] == "missing" }
-      pending_approvals = items.select { |item| item[:status] == "assumption" && !item[:approved] }
-                               .map { |item| { key: item[:key], label: item[:label], value: item[:value] } }
-      mark_question_shown(id, next_question[:key]) if next_question
-      {
-        brief_id: id, status: brief[:status], complete: next_question.nil?,
-        question: next_question && { key: next_question[:key], label: next_question[:label],
-                                     prompt: next_question[:question], choices: next_question[:choices] },
-        pending_approvals: pending_approvals
-      }
-    end
-
-    def submit_client_answer(token, payload)
-      raw_answer = payload["answer"]
-      key = payload["key"]
-      if raw_answer.nil? || (raw_answer.is_a?(String) && raw_answer.strip.empty?)
-        raise ApiError.new(422, "validation_error", "answer is required.")
-      end
-      raise ApiError.new(422, "validation_error", "answer must be a string.") unless raw_answer.is_a?(String)
-      if key.nil? || (key.is_a?(String) && key.empty?)
-        raise ApiError.new(422, "validation_error", "key is required.")
-      end
-      raise ApiError.new(422, "validation_error", "key must be a string.") unless key.is_a?(String)
-      answer = raw_answer.strip
-      raise ApiError.new(422, "validation_error", "answer is required.") if answer.empty?
-      raise ApiError.new(422, "validation_error", "answer must be #{MAX_ANSWER_CHARS} characters or fewer.") if answer.length > MAX_ANSWER_CHARS
-      not_sure = uncertain_language?(answer)
-      id = nil
-      with_db do |db|
-        db.transaction(:immediate)
-        link = db.execute("SELECT brief_id FROM share_links WHERE token_hash = ? AND active = 1",
-                          [Digest::SHA256.hexdigest(token)]).first
-        raise ApiError.new(404, "client_link_not_found", "This client link is invalid or has been revoked.") unless link
-        id = link["brief_id"]
-        before_state = capture_brief_state(db, id)
-        active = db.execute("SELECT key FROM brief_items WHERE brief_id = ? AND status = 'missing' ORDER BY rank DESC LIMIT 1",
-                            [id]).first
-        raise ApiError.new(409, "no_open_question", "There is no unanswered checklist question.") unless active
-        raise ApiError.new(409, "not_current_question", "Answer the current highest-priority question first.") unless active["key"] == key
-        status = not_sure ? "assumption" : "confirmed"
-        quote = not_sure ? nil : answer
-        db.execute("UPDATE brief_items SET status = ?, value = ?, evidence_quote = ?, approved = 0, reviewed = 0 WHERE brief_id = ? AND key = ?",
-                   [status, answer, quote, id, key])
-        db.execute("INSERT INTO answers(id, brief_id, item_key, answer, not_sure, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                   [SecureRandom.uuid, id, key, answer, not_sure ? 1 : 0, now])
-        db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
-        record_brief_version(db, id, "client_answered", "client", item_key: key, before_state: before_state)
-        db.commit
-      end
-      response(200, { accepted: true, client_view: client_view(token) })
-    end
-
-    def approve_assumption(token, payload)
-      id = share_brief(token)
-      key = payload["key"].to_s
-      approved = payload["approved"]
-      correction = payload["correction"]
-      if correction.nil?
-        raise ApiError.new(422, "validation_error", "approved must be true or false.") unless approved == true || approved == false
-      else
-        raise ApiError.new(422, "validation_error", "correction must be a string.") unless correction.is_a?(String)
-        correction = correction.strip
-        raise ApiError.new(422, "validation_error", "correction is required.") if correction.empty?
-        raise ApiError.new(422, "validation_error", "correction must be #{MAX_ANSWER_CHARS} characters or fewer.") if correction.length > MAX_ANSWER_CHARS
-      end
-      with_db do |db|
-        db.transaction(:immediate)
-        row = db.execute("SELECT status FROM brief_items WHERE brief_id = ? AND key = ?", [id, key]).first
-        raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless row
-        raise ApiError.new(409, "not_an_assumption", "Only assumptions can be approved through the client link.") unless row["status"] == "assumption"
-        before_state = capture_brief_state(db, id)
-        if correction
-          db.execute("UPDATE brief_items SET value = ?, approved = 0, reviewed = 0 WHERE brief_id = ? AND key = ?",
-                     [correction, id, key])
-        else
-          db.execute("UPDATE brief_items SET approved = ? WHERE brief_id = ? AND key = ?", [approved ? 1 : 0, id, key])
-        end
-        db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
-        record_brief_version(db, id, correction ? "client_corrected_assumption" : (approved ? "client_approved_assumption" : "client_rejected_assumption"),
-                             "client", item_key: key, before_state: before_state)
-        db.commit
-      end
-      result = correction ? { corrected: true } : { approved: approved }
-      response(200, result.merge(client_view: client_view(token)))
-    end
-
     def update_item(id, key, payload)
       known = checklist_item(key)
       raise ApiError.new(404, "item_not_found", "Brief item was not found.") unless known
-      allowed = %w[status value evidence_quote reviewed]
-      raise ApiError.new(422, "validation_error", "Only status, value, evidence_quote, and reviewed may be updated.") unless (payload.keys - allowed).empty?
+      allowed = %w[status value evidence_quote reviewed approved]
+      raise ApiError.new(422, "validation_error", "Only status, value, evidence_quote, reviewed, and approved may be updated.") unless (payload.keys - allowed).empty?
       with_db do |db|
         db.transaction(:immediate)
         brief = db.execute("SELECT source_text FROM briefs WHERE id = ?", [id]).first
@@ -1041,14 +823,16 @@ module OneAsk
         approved = row["approved"] == 1
         reviewed = payload.fetch("reviewed", true)
         raise ApiError.new(422, "validation_error", "reviewed must be true or false.") unless reviewed == true || reviewed == false
+        if payload.key?("approved")
+          raise ApiError.new(422, "validation_error", "approved must be true or false.") unless payload["approved"] == true || payload["approved"] == false
+          raise ApiError.new(422, "validation_error", "Only assumptions can be approved.") unless status == "assumption"
+        end
         if status == "confirmed"
-          answer_quote = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? LIMIT 1", [id, key, quote_text])
-          unless !quote_text.empty? && (brief["source_text"].include?(quote_text) || answer_quote)
-            raise ApiError.new(422, "evidence_required", "Confirmed items require a non-empty quote copied from client-provided text or an answer.")
+          unless !quote_text.empty? && brief["source_text"].include?(quote_text)
+            raise ApiError.new(422, "evidence_required", "Confirmed items require a non-empty quote copied from the original project notes.")
           end
-          uncertain_answer = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? AND not_sure = 1 LIMIT 1", [id, key, quote_text])
-          if uncertain_language?(quote_text) || uncertain_answer
-            raise ApiError.new(422, "uncertain_evidence", "Uncertain client statements must remain assumptions.")
+          if uncertain_language?(quote_text)
+            raise ApiError.new(422, "uncertain_evidence", "Uncertain statements must remain assumptions.")
           end
           raise ApiError.new(422, "validation_error", "Confirmed items require a value.") if value.empty?
         elsif status == "missing"
@@ -1056,22 +840,15 @@ module OneAsk
           quote = nil
           approved = false
         elsif status == "assumption"
-          answer_quote = db.get_first_value("SELECT 1 FROM answers WHERE brief_id = ? AND item_key = ? AND answer = ? LIMIT 1", [id, key, quote_text]) unless quote_text.empty?
-          if !quote_text.empty? && !brief["source_text"].include?(quote_text) && !answer_quote
-            raise ApiError.new(422, "evidence_required", "Assumption quotes must match client-provided text or an answer exactly.")
+          if !quote_text.empty? && !brief["source_text"].include?(quote_text)
+            raise ApiError.new(422, "evidence_required", "Assumption quotes must match the original project notes exactly.")
           end
-          approved = false if row["status"] != "assumption" || value != row["value"] || quote != row["evidence_quote"]
+          unchanged = row["status"] == "assumption" && value == row["value"] && quote == row["evidence_quote"]
+          approved = payload.fetch("approved", unchanged && approved)
         end
         approved = false unless status == "assumption"
         db.execute("UPDATE brief_items SET status = ?, value = ?, evidence_quote = ?, approved = ?, reviewed = ? WHERE brief_id = ? AND key = ?",
                    [status, value, quote, approved ? 1 : 0, reviewed ? 1 : 0, id, key])
-        if status == "missing" && row["status"] != "missing"
-          db.execute(<<~SQL, [id, key])
-            INSERT INTO question_prompts(brief_id, item_key, first_shown_at, follow_up_created_at)
-            VALUES (?, ?, NULL, NULL)
-            ON CONFLICT(brief_id, item_key) DO UPDATE SET first_shown_at = NULL, follow_up_created_at = NULL
-          SQL
-        end
         db.execute("UPDATE briefs SET updated_at = ?, approved_at = NULL WHERE id = ?", [now, id])
         record_brief_version(db, id, "developer_updated_item", "developer", item_key: key, before_state: before_state)
         db.commit
@@ -1088,7 +865,7 @@ module OneAsk
         pending_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND status = 'assumption' AND approved = 0", [id])
         unreviewed_count = db.get_first_value("SELECT COUNT(*) FROM brief_items WHERE brief_id = ? AND reviewed = 0", [id])
         raise ApiError.new(409, "missing_items", "Resolve every Missing checklist item before approving the brief.") if missing_count.to_i.positive?
-        raise ApiError.new(409, "assumptions_pending", "Get client approval for every assumption before approving the brief.") if pending_count.to_i.positive?
+        raise ApiError.new(409, "assumptions_pending", "Review and approve every assumption before approving the brief.") if pending_count.to_i.positive?
         raise ApiError.new(409, "items_unreviewed", "Review every brief item before approving the brief.") if unreviewed_count.to_i.positive?
         db.execute("UPDATE briefs SET approved_at = ?, updated_at = ? WHERE id = ?", [now, now, id])
         record_brief_version(db, id, "brief_approved", "developer", before_state: before_state)
@@ -1108,13 +885,6 @@ module OneAsk
         before_state = capture_brief_state(db, id)
         db.execute("INSERT INTO follow_ups(id, brief_id, item_key, draft, created_at) VALUES (?, ?, ?, ?, ?)",
                    [SecureRandom.uuid, id, blocker[:key], draft, timestamp])
-        db.execute(<<~SQL, [id, blocker[:key], timestamp, timestamp])
-          INSERT INTO question_prompts(brief_id, item_key, first_shown_at, follow_up_created_at)
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT(brief_id, item_key) DO UPDATE SET
-            first_shown_at = COALESCE(question_prompts.first_shown_at, excluded.first_shown_at),
-            follow_up_created_at = excluded.follow_up_created_at
-        SQL
         record_brief_version(db, id, "follow_up_drafted", "system", item_key: blocker[:key], before_state: before_state)
         db.commit
       end
@@ -1134,18 +904,6 @@ module OneAsk
     def follow_up_text(blocker)
       choices = blocker[:choices].join(", ")
       "Hi! I’m putting together your website brief. To unblock #{blocker[:label].downcase}, #{blocker[:question].downcase} You can choose one of these options: #{choices}. If you’re unsure, just reply “Not sure” and I’ll note it as an assumption for your review."
-    end
-
-    def mark_question_shown(id, key)
-      timestamp = now
-      with_db do |db|
-        db.execute(<<~SQL, [id, key, timestamp])
-          INSERT INTO question_prompts(brief_id, item_key, first_shown_at, follow_up_created_at)
-          VALUES (?, ?, ?, NULL)
-          ON CONFLICT(brief_id, item_key) DO UPDATE SET
-            first_shown_at = COALESCE(question_prompts.first_shown_at, excluded.first_shown_at)
-        SQL
-      end
     end
 
     def fetch_deliverables(id)

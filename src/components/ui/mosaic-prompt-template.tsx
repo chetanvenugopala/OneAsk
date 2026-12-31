@@ -92,7 +92,6 @@ export type MosaicBrief = {
   deliverables: MosaicDeliverable[]
   acceptance_criteria?: MosaicAcceptanceCriterion[]
   version?: number
-  client_url?: string
 }
 
 export interface MosaicPromptTemplateProps {
@@ -613,7 +612,6 @@ export default function MosaicPromptTemplate({
   const [refineFailed, setRefineFailed] = React.useState(false)
   const [emptyError, setEmptyError] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
-  const [copiedClientLink, setCopiedClientLink] = React.useState(false)
   const [phase, setPhase] = React.useState("idle" as "idle" | "building" | "done")
   const [platform, setPlatform] = React.useState(0)
   const [model, setModel] = React.useState(0)
@@ -666,9 +664,8 @@ export default function MosaicPromptTemplate({
       : followUpTone === "brief"
         ? "Quick question to finish your brief:"
         : "Hi! I'm putting your project brief together and have one quick question:"
-    const link = brief.client_url ? `\n\nYou can answer securely here: ${brief.client_url}` : ""
-    setFollowUpMessage(`${opening}\n\n${brief.next_question.question}${link}`)
-  }, [brief?.id, brief?.next_question?.key, brief?.next_question?.question, brief?.client_url, followUpTone])
+    setFollowUpMessage(`${opening}\n\n${brief.next_question.question}`)
+  }, [brief?.id, brief?.next_question?.key, brief?.next_question?.question, followUpTone])
 
   /* ---------- navigation ---------- */
 
@@ -2292,23 +2289,6 @@ export default function MosaicPromptTemplate({
                       <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
                     )}
                     <div className="mpt-done-actions mpt-enter">
-                      {brief?.client_url && (
-                        <button
-                          type="button"
-                          className="mpt-ghost"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(brief.client_url || "")
-                              setCopiedClientLink(true)
-                              window.setTimeout(() => setCopiedClientLink(false), 2000)
-                            } catch {
-                              setSubmitError("Could not copy the client link. Open the link below and copy it from the address bar.")
-                            }
-                          }}
-                        >
-                          {copiedClientLink ? "Link copied" : "Copy client link"}
-                        </button>
-                      )}
                       {refined && (
                         <>
                           <button type="button" className="mpt-ghost" onClick={copyRefined} aria-live="polite">
@@ -2388,8 +2368,8 @@ export default function MosaicPromptTemplate({
                       )}
                       {uiFeatures.showClientFollowUp && brief.next_question && (
                         <section className="mpt-follow-up mpt-enter" aria-labelledby="mpt-follow-up-title">
-                          <h2 id="mpt-follow-up-title">Share-ready client follow-up</h2>
-                          <p>Starts with the highest-priority unanswered question. Review the message before sharing it.</p>
+                          <h2 id="mpt-follow-up-title">Follow-up question</h2>
+                          <p>Ask this highest-priority unanswered question directly, or copy it into your own message.</p>
                           <label>
                             Tone
                             <select value={followUpTone} onChange={(event) =>
