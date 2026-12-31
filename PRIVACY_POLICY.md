@@ -1,6 +1,6 @@
 # Privacy Policy for OneAsk
 
-**Effective Date:** `[Insert Effective Date, e.g., December 30, 2026]`  
+**Effective Date:** December 31, 2026
 **Website:** [https://one-ask.vercel.app/](https://one-ask.vercel.app/)
 
 > **Notice:** This is a generic privacy policy template tailored to OneAsk's codebase. Fill in the bracketed owner, location, age, retention, and contact placeholders and review them against your hosting and deployment settings before publishing.
@@ -22,7 +22,7 @@ OneAsk does not require public visitors to create an account or log in, and file
 - **Project notes and brief prompts:** Text you enter or submit in the OneAsk composer (for example, to extract a brief via `POST /api/public/briefs` or refine notes via `POST /api/refine`), along with your selected extraction mode (`Fast extract` or `Thorough brief`).
 - **Client information you paste into OneAsk:** Because users often paste raw emails, chat messages, or project notes from their clients, that text may contain client names, business details, contact details, or other information. **Please remove unnecessary sensitive personal information before pasting client messages.** Once submitted:
   - The text is processed to generate the checklist, deliverables, and follow-up drafts.
-- **Temporary technical metadata (IP address):** The backend temporarily holds the requester's IP address in server memory to enforce rate limits on public brief creation and AI refinement. IP addresses are not saved in OneAsk's SQLite database.
+- **Temporary technical metadata (IP address):** The backend temporarily holds the requester's IP address in server memory to enforce rate limits on public brief creation and AI refinement. Application code does not save these IP addresses in the configured SQLite or PostgreSQL database.
 
 ---
 
@@ -72,11 +72,13 @@ Hosting platforms (such as Vercel) may still process standard server logs or tec
 
 ## 7. Data Retention
 
-Briefs, extracted checklist items, deliverables, follow-up drafts, and brief revision snapshots are stored in a SQLite database. Databases from previous versions may also contain questionnaire answers and token digests; the questionnaire feature and its API endpoints are no longer available.
+Briefs, extracted checklist items, deliverables, follow-up drafts, and brief revision snapshots are stored in SQLite or PostgreSQL, depending on deployment configuration. Databases from previous versions may also contain questionnaire answers and token digests; the questionnaire feature and its API endpoints are no longer available. The public health endpoint checks database readiness and returns only the adapter, schema version, and whether extraction/refinement capabilities are configured; it does not return database credentials, user content, or connection details.
 
 - **Hosted serverless default:** When deployed on Vercel with default settings (`ONEASK_DB_PATH` unset), the SQLite file is written to temporary serverless storage (`/tmp/oneask.sqlite3`), which is non-persistent and is cleared when serverless instances restart or recycle.
-- **Persistent database deployments:** If a persistent database path is configured (`ONEASK_DB_PATH`), records remain stored until deleted or overwritten. Currently, OneAsk does not include an automated retention purge job or a self-serve "delete brief" button in the web UI.
-- **Configured retention policy:** `[Insert retention policy — e.g., Brief data is kept only temporarily while the hosted instance is active / kept for up to X days unless you request deletion earlier.]`
+- **Persistent database deployments:** If a durable SQLite or PostgreSQL database is configured (`ONEASK_DB_PATH` or `ONEASK_DATABASE_URL`), records remain stored until an operator deletes or overwrites them. OneAsk does not include an automated retention purge job, an API delete route, or a self-serve "delete brief" button in the web UI.
+- **Retention period:** OneAsk does not currently enforce a time-based retention period. On deployments using Vercel's default temporary SQLite path, files can disappear when serverless instances restart or recycle; this is not durable storage or a deletion guarantee.
+
+The demo does not collect payment details and does not provide checkout or subscription billing.
 
 ---
 
@@ -85,7 +87,7 @@ Briefs, extracted checklist items, deliverables, follow-up drafts, and brief rev
 OneAsk includes technical safeguards in code, such as:
 
 - Protecting developer API routes (`/api/briefs*`) with a server-side Bearer token (`ONEASK_ADMIN_TOKEN`) using constant-time comparison.
-- Using parameterized SQLite queries, 1 MB request body caps, field length limits, HTTPS checks for external AI endpoints, rate limiting, and `X-Content-Type-Options: nosniff` / `Cache-Control: no-store` headers.
+- Using parameterized SQLite/PostgreSQL queries, 1 MB request body caps, field length limits, HTTPS checks for external AI endpoints, rate limiting, and `X-Content-Type-Options: nosniff` / `Cache-Control: no-store` headers.
 - Rendering text safely via standard React escaping without raw HTML injection.
 
 No method of transmission over the internet or electronic storage is completely risk-free, so please avoid entering highly sensitive personal or payment details.

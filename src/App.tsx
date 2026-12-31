@@ -1,11 +1,45 @@
 "use client"
 
+import * as React from "react"
 import MosaicPromptTemplate, { type MosaicBrief, type MosaicBriefItem, type MosaicDeliverable, type MosaicSubmit } from "@/components/ui/mosaic-prompt-template"
 
 const API_BASE_URL = (import.meta.env.VITE_ONEASK_API_URL || "").replace(/\/+$/, "")
 
+type ServiceStatus = {
+  state: "checking" | "ready" | "unavailable"
+  message: string
+}
+
+type HealthyResponse = {
+  status: "ok"
+  checks: {
+    database: {
+      status: "ok"
+      adapter: "sqlite" | "postgresql"
+      schema_version: number
+    }
+  }
+  capabilities: {
+    extraction: "ai" | "local_rules"
+    prompt_refinement: boolean
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
+}
+
+function isHealthyResponse(value: unknown): value is HealthyResponse {
+  if (!isRecord(value) || value.status !== "ok" || !isRecord(value.checks) ||
+      !isRecord(value.checks.database) || !isRecord(value.capabilities)) {
+    return false
+  }
+
+  return value.checks.database.status === "ok" &&
+    ["sqlite", "postgresql"].includes(String(value.checks.database.adapter)) &&
+    typeof value.checks.database.schema_version === "number" &&
+    ["ai", "local_rules"].includes(String(value.capabilities.extraction)) &&
+    typeof value.capabilities.prompt_refinement === "boolean"
 }
 
 function isBriefItem(value: unknown): value is MosaicBriefItem {
@@ -68,9 +102,48 @@ async function extractBrief({ prompt, model, signal }: MosaicSubmit): Promise<Mo
 }
 
 export default function Demo() {
+  const [serviceStatus, setServiceStatus] = React.useState<ServiceStatus>({
+    state: "checking",
+    message: "Checking API and database…",
+  })
+
+  const checkService = React.useCallback(async () => {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), 5_000)
+    setServiceStatus({ state: "checking", message: "Checking API and database…" })
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/health`, { signal: controller.signal })
+      const payload: unknown = await response.json()
+      if (!response.ok || !isHealthyResponse(payload)) {
+        throw new Error("The API or database is unavailable.")
+      }
+
+      const database = payload.checks.database
+      const capabilities = payload.capabilities
+      setServiceStatus({
+        state: "ready",
+        message: `API and ${database.adapter} database connected · schema v${database.schema_version} · ${capabilities.extraction === "ai" ? "AI extraction" : "local extraction"}${capabilities.prompt_refinement ? " and refinement enabled" : ""}`,
+      })
+    } catch {
+      setServiceStatus({
+        state: "unavailable",
+        message: "The API or database could not be reached. Check the backend and retry.",
+      })
+    } finally {
+      window.clearTimeout(timeout)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    void checkService()
+  }, [checkService])
+
   return (
     <MosaicPromptTemplate
       onSubmit={extractBrief}
+      serviceStatus={serviceStatus}
+      onCheckService={checkService}
       platforms={[]}
       attachmentsEnabled={false}
       featureFlags={{ showClientFollowUp: true }}
@@ -91,7 +164,7 @@ export default function Demo() {
         { icon: "eye", title: "Keep evidence in view", body: "Confirmed details retain an exact client quote. Uncertain details stay labeled as assumptions." },
         { icon: "bars", title: "See what is still missing", body: "A website checklist surfaces open details instead of hiding gaps in a confident-sounding summary." },
         { icon: "chat", title: "Ask the next useful question", body: "Get the highest-priority unanswered question to ask directly, without sending clients to another page." },
-        { icon: "code", title: "Turn the brief into a handoff", body: "Track acceptance criteria and deliverables, then copy or download a Markdown brief." },
+        { icon: "code", title: "Keep the brief grounded", body: "Review each confirmed detail against the client's words, see assumptions and open questions, and clarify the brief before work begins." },
         { icon: "rocket", title: "Follow up without losing control", body: "Edit a ready-to-send message for the next blocker. OneAsk never sends it automatically." },
       ]}
       featuresTitle="Clarity before build"

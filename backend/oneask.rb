@@ -130,7 +130,7 @@ module OneAsk
 
     def call(method, path, headers = {}, body = nil, client_ip = "local")
       route_path, query = path.to_s.split("?", 2)
-      return response(200, { status: "ok" }) if method == "GET" && route_path == "/api/health"
+      return health_status if method == "GET" && route_path == "/api/health"
       return response(204, nil) if method == "OPTIONS"
 
       if method == "POST" && route_path == "/api/refine"
@@ -188,6 +188,43 @@ module OneAsk
     end
 
     private
+
+    def health_status
+      with_db do |db|
+        database_probe = db.get_first_value("SELECT 1")
+        raise "Database health probe failed" unless database_probe.to_i == 1
+
+        schema_version = if db.is_a?(SQLite3::Database)
+          db.get_first_value("PRAGMA user_version").to_i
+        else
+          db.schema_version
+        end
+        response(200, {
+          status: "ok",
+          checks: {
+            database: {
+              status: "ok",
+              adapter: @database_url.empty? ? "sqlite" : "postgresql",
+              schema_version: schema_version
+            }
+          },
+          capabilities: {
+            extraction: ENV["OPENAI_API_KEY"].to_s.empty? ? "local_rules" : "ai",
+            prompt_refinement: !ENV["OPENAI_API_KEY"].to_s.empty?
+          }
+        })
+      end
+    rescue StandardError => e
+      warn("OneAsk health check failed: #{e.class}: #{e.message}")
+      response(503, {
+        status: "degraded",
+        checks: { database: { status: "unavailable" } },
+        capabilities: {
+          extraction: ENV["OPENAI_API_KEY"].to_s.empty? ? "local_rules" : "ai",
+          prompt_refinement: !ENV["OPENAI_API_KEY"].to_s.empty?
+        }
+      })
+    end
 
     def response(status, data, headers = {})
       [status, headers.merge("Content-Type" => "application/json; charset=utf-8"), data.nil? ? "" : JSON.generate(data)]

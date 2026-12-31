@@ -2,9 +2,13 @@
 
 ## What is implemented
 
-This checkout has a Ruby HTTP API backed by SQLite and a Vite/React public brief composer. API implementation is in `backend/oneask.rb`; `backend/server.rb` starts the local WEBrick service, while `backend/vercel_handler.rb` adapts serverless requests. Vite proxies `/api` to the local backend during development. A developer dashboard is not implemented.
+This checkout has a Ruby HTTP API backed by SQLite locally or PostgreSQL when `ONEASK_DATABASE_URL` is set, and a Vite/React public brief composer. API implementation is in `backend/oneask.rb`; `backend/server.rb` starts the local WEBrick service, while `backend/vercel_handler.rb` adapts serverless requests. Vite proxies `/api` to the local backend during development. A developer dashboard is not implemented.
+
+For local commands, the health indicator, deployment caveats, and troubleshooting, see the [Operations Guide](operations-guide.md).
 
 The backend provides persistent briefs, fixed checklist questions ordered by blocker rank, quote validation, per-item developer review and final brief approval, before/after brief revision snapshots, a deliverables checklist, manually requested follow-up drafts, and text-based PDF export after approval. Public questionnaire links and client-answer endpoints are disabled.
+
+The public health endpoint checks database readiness and returns safe runtime capabilities. The footer displays the result and provides a manual retry button. The public page is a demo with clickable prompt examples; billing, checkout, and subscription management are not implemented.
 
 ## Run locally
 
@@ -60,6 +64,7 @@ Before AI extraction or refinement, the server masks detected email, phone-numbe
 ## Authentication and link behavior
 
 - Every `/api/briefs...` route requires `Authorization: Bearer <ONEASK_ADMIN_TOKEN>`. `GET /api/health` is public.
+- The public health route runs `SELECT 1` against the configured database. Healthy responses identify the storage adapter and schema version and report whether extraction uses local rules or a configured AI provider. A failed database check returns HTTP `503`; details are logged server-side and are not included in the response.
 - There are no user accounts, roles, or per-brief ownership records. The configured admin token is shared by all developer clients and is suitable only for a trusted local/self-hosted setup.
 - `POST /api/public/briefs` is limited to five submissions per IP per 15 minutes in process memory. It accepts `mode: "fast"` (local rules) or `mode: "thorough"` (configured extractor; local rules when no model key is set) and returns the brief, deliverables, and next question. `/api/refine` uses the configured per-IP sliding window, also in process memory. Limits are not shared across serverless instances and are not a distributed production limiter.
 - Client answers are not collected through a separate questionnaire. Users can copy the next unanswered question into their own client conversation.
@@ -67,7 +72,7 @@ Before AI extraction or refinement, the server masks detected email, phone-numbe
 
 ## Data model
 
-SQLite stores (schema changes are guarded by `PRAGMA user_version` and lookup indexes):
+SQLite or PostgreSQL stores the following data (SQLite schema changes are guarded by `PRAGMA user_version`; PostgreSQL uses a migration lock and a schema-version table):
 
 - `briefs`: ID, original source message, creation time, last update time, final approval time.
 - `brief_items`: one row per fixed website checklist key; state is `confirmed`, `missing`, or `assumption`; includes value, evidence quote, choices, rank, assumption approval flag, and developer review flag.
@@ -94,7 +99,7 @@ All JSON request bodies must be objects and are limited to 1 MB. `source_text` i
 
 | Method and path | Access | Behavior |
 |---|---|---|
-| `GET /api/health` | Public | `{ "status": "ok" }`. |
+| `GET /api/health` | Public | Read-only readiness check. Returns `status`, database check (`adapter`, `schema_version` when healthy), and non-secret extraction/refinement capabilities; returns `503` with a generic degraded state if the database probe fails. |
 | `POST /api/refine` | Public | Accept `{ "prompt": "..." }` (or legacy `source_text`), run AI refinement, and return a structured result; returns `503 ai_not_configured` without an API key. |
 | `POST /api/public/briefs` | Public | Create a brief from `{ "source_text": "...", "mode": "fast", "question_overrides": { "audience": "..." } }` without admin auth; mode defaults to `thorough`; limited to five requests/IP/15 minutes per process; returns `201` with `brief` and `deliverables`. The brief contains the next unanswered question. Overrides must use known checklist keys and non-empty questions up to 500 characters; ranks remain fixed. |
 | `POST /api/briefs` | Admin | Create a brief from `{ "source_text": "...", "question_overrides": { "audience": "..." } }`; returns `201` with the brief, fixed checklist items, `next_question`, and `deliverables`. |
@@ -117,6 +122,27 @@ curl -X POST http://localhost:8000/api/briefs \
   -H "Content-Type: application/json" \
   -d '{"source_text":"We need a booking website for our bakery."}'
 ```
+
+Example health response:
+
+```json
+{
+  "status": "ok",
+  "checks": {
+    "database": {
+      "status": "ok",
+      "adapter": "postgresql",
+      "schema_version": 3
+    }
+  },
+  "capabilities": {
+    "extraction": "ai",
+    "prompt_refinement": true
+  }
+}
+```
+
+The health endpoint never returns credentials, connection strings, user content, or exception messages. The footer's **Check again** action reruns this request; it is a basic readiness indicator and does not replace monitoring or alerting.
 
 Example brief response (shortened):
 
@@ -149,10 +175,10 @@ The public brief response includes `brief.next_question` when any checklist item
 
 ## Product scope and remaining work
 
-Implemented API workflows support website briefs, fixed checklist questions, assumption review, developer item review, final developer approval, deliverable completion, manually requested follow-up drafts, and PDF export. The supplied brief’s out-of-scope items remain out of scope: payments, chat, voice notes, and non-website projects.
+Implemented API workflows support website briefs, fixed checklist questions, assumption review, developer item review, final developer approval, deliverable completion, manually requested follow-up drafts, and PDF export. The supplied brief’s out-of-scope items remain out of scope: payments and checkout, chat, voice notes, and non-website projects.
 
 The backend does not send follow-up messages or email reminders. The PDF is a text-based document, not a fillable AcroForm. The developer dashboard is not implemented.
 
-The composer stores request drafts, reusable questions (up to 30), selected question overrides, and acceptance-checklist progress in browser local storage. These are device-local conveniences, not shared or server-backed records. The follow-up editor drafts a message containing the highest-priority unanswered question; copying or opening the prefilled WhatsApp URL is user initiated, and the application does not send it.
+The public composer keeps request text and interaction state in memory only; it does not persist drafts or checklist state in browser storage. The follow-up editor drafts a message containing the highest-priority unanswered question; copying or opening the prefilled WhatsApp URL is user initiated, and the application does not send it.
 
 The checked-in Vercel functions expose health, public brief creation, and prompt refinement. The Vercel function adapter defaults SQLite to `/tmp/oneask.sqlite3`. Serverless files are ephemeral and instances may not share that database, so Vercel deployment is a demo path only and must not be used for durable brief storage. Before public production deployment, use a durable managed database and distributed rate limiting, add operational monitoring/backups, and configure HTTPS and production CORS. The SQLite/local HTTP service is a self-hosted starting backend, not a production multi-user service.

@@ -20,11 +20,11 @@ OneAsk was built collaboratively across frontend design, API handling, backend w
 
 ### Chandana B M
 - Implemented core Ruby API and SQLite persistence workflows in `backend/oneask.rb` and `backend/server.rb`, along with schema migrations, cursor pagination, per-client rate limiting, and Minitest coverage in `test/backend_test.rb`.
-- Built local rule-based brief extraction fallback, overdue follow-up draft generation with background sweeping, and Vercel Ruby serverless adapters (`api/*.rb`, `backend/vercel_handler.rb`).
+- Built local rule-based brief extraction fallback, the versioned SQLite schema, and Vercel Ruby serverless adapters (`api/*.rb`, `backend/vercel_handler.rb`).
 - Documented the API contract and data model in `docs/backend-frontend-handoff.md` and refined demo messaging in `README.md`.
 
 ### Chetan Venugopala
 - Initialized the repository (`LICENSE`, Vite/React/TypeScript foundation, and base Mosaic landing-page template in `src/components/ui/mosaic-prompt-template.tsx`) and configured Ruby/SQLite deployment dependencies (`Gemfile`, `Gemfile.lock`).
 - Hardened backend HTTP request handling with the 1 MB streaming guard in `backend/http_server.rb`, tightened HTTPS provider and payload checks, and added brief/API contract test coverage.
-- Built full-stack brief creation and review flows (`POST /api/public/briefs`, brief status clarity indicators, revision snapshots, acceptance criteria and follow-up workflows), plus PII masking around the `/api/refine` and extraction provider calls and fine-tuning of the refined-prompt generation instructions.
+- Built full-stack brief creation and review flows (`POST /api/public/briefs`, brief status clarity indicators, revision snapshots, acceptance criteria and follow-up workflows), PostgreSQL persistence, backend input-health checks, PII masking around the `/api/refine` and extraction provider calls, and fine-tuning of the refined-prompt generation instructions.
 - Added starter example prompts and introduced the custom desktop cursor interaction.

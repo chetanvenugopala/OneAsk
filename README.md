@@ -20,7 +20,7 @@
 
 <p>
   <img src="https://img.shields.io/badge/Frontend-React%2018%20%2B%20TypeScript-18181b?style=flat-square" alt="React 18 and TypeScript" />
-  <img src="https://img.shields.io/badge/Backend-Ruby%203%2B%20%2B%20SQLite-18181b?style=flat-square" alt="Ruby 3+ and SQLite" />
+  <img src="https://img.shields.io/badge/Backend-Ruby%203%2B%20%2B%20SQLite%20%7C%20PostgreSQL-18181b?style=flat-square" alt="Ruby 3+, SQLite, and PostgreSQL" />
   <img src="https://img.shields.io/badge/License-MIT-18181b?style=flat-square" alt="MIT License" />
 </p>
 
@@ -43,7 +43,9 @@ OneAsk helps freelance developers and small agencies convert unstructured notes 
 - **Evidence stays attached:** Facts are only marked `confirmed` when backed by a verbatim quote from the project notes. Uncertain phrasing remains labeled as an `assumption`.
 - **No false certainty:** Checklist gaps stay explicitly marked `missing` rather than being filled in automatically.
 - **Get the next question:** The brief highlights its highest-priority unanswered question so you can ask it directly and keep the conversation wherever you already communicate.
-- **Works with or without an AI key:** Local rule-based extraction (`Fast extract`) runs out of the box without any model API key; setting `OPENAI_API_KEY` unlocks AI-powered `Thorough brief` extraction and Markdown prompt refinement (`POST /api/refine`).
+- **Works with or without an AI key:** Local rule-based extraction (`Fast extract`) runs without an AI key; configuring `OPENAI_API_KEY` enables AI-powered `Thorough brief` extraction and Markdown prompt refinement (`POST /api/refine`).
+- **See service readiness:** The footer checks the API, database adapter, schema version, and enabled extraction capabilities. Use **Check again** to rerun the public health check.
+- **Clear about billing:** The live page is a free demo with clickable example prompts. It does not offer subscription plans, checkout, or payment processing.
 
 ---
 
@@ -53,7 +55,7 @@ OneAsk helps freelance developers and small agencies convert unstructured notes 
    Pick one of six realistic client examples (`Portfolio website`, `Online store`, `Restaurant website`, `Event website`, `Nonprofit website`, `Home services website`) or paste a real message. As you type, client-side checks update the pixel clarity meter (`Vague`, `Getting there`, `Clear`) and offer clickable chips (`+ Budget`, `+ Timeline`, `+ Audience`, `+ Goal`).
 
 2. **Inspect the extracted brief**
-   OneAsk processes the request through `POST /api/public/briefs` (and optionally `POST /api/refine` when configured), displaying five completion steps, evidence-backed checklist items, acceptance criteria derived from confirmed requirements, and a before-and-after slider comparing the raw notes against the refined brief.
+   OneAsk processes the request through `POST /api/public/briefs` and, when configured, `POST /api/refine`. The result shows five processing stages, evidence-backed checklist items, the highest-priority missing question, and a before-and-after slider when refinement succeeds.
 
 3. **Ask the next question**
    Review the highest-priority unanswered question and copy it into your own client conversation.
@@ -66,8 +68,10 @@ https://github.com/user-attachments/assets/faab71b7-816b-4f06-996a-38ead77b707d
 
 - **Source-backed checklist extraction:** Validates every `confirmed` item against exact client-provided text across an 11-point website project checklist.
 - **Fast local & Thorough AI modes:** Runs local regex-based extraction without external credentials, or calls an OpenAI-compatible `/chat/completions` endpoint with automatic masking/restoration of detected emails, phone numbers, and UPI-like values.
-- **Prompt refinement & Markdown export:** Turns rough notes into structured sections (`Goal`, `Context`, `Requirements`, `Output format`, `Open questions`) with a keyboard- and touch-accessible `BeforeAfterSlider`, clipboard copy, and `.md` file download when AI refinement is enabled.
+- **Prompt refinement & Markdown export:** When an AI key is configured, turns rough notes into structured sections (`Goal`, `Context`, `Requirements`, `Output format`, `Open questions`) with a keyboard- and touch-accessible `BeforeAfterSlider`, clipboard copy, and `.md` file download.
 - **Follow-up question & developer API:** Drafts an editable question for the highest-priority gap, tracks brief revision snapshots (`brief_versions`) and deliverables, and supports cursor-paginated `/api/briefs` and approved brief PDF export.
+- **Backend health:** `GET /api/health` performs a read-only database probe and reports the adapter, schema version, extraction mode, and whether prompt refinement is configured. The footer exposes a manual retry; health responses never include credentials or connection strings.
+- **No production billing:** Example cards are working buttons that load sample requests into the composer. Billing-cycle controls in the reusable template are only shown when priced plans are provided; OneAsk's demo supplies examples, not paid plans, and has no checkout integration.
 - **Responsive visual craft:** Custom WebGL shader backdrop, inline pixel typography, toggleable UI enhancement flags (`src/config/uiFeatures.ts`), mobile touch targets, and full `prefers-reduced-motion` support.
 
 ---
@@ -107,18 +111,18 @@ https://github.com/user-attachments/assets/faab71b7-816b-4f06-996a-38ead77b707d
 | **Frontend** | React 18, TypeScript, Vite 6, Tailwind CSS v4 | Single-app brief composer and question follow-up experience (`src/App.tsx`). |
 | **Visuals & Motion** | Custom WebGL GLSL sky, GSAP + ScrollTrigger, inline SVG pixel font | Self-contained in `mosaic-prompt-template.tsx` with reduced-motion and coarse-pointer safeguards. |
 | **Backend API** | Ruby 3+, WEBrick HTTP server, `Net::HTTP` | Shared `OneAsk::App` router powering both local `backend/server.rb` and Vercel Ruby functions (`backend/vercel_handler.rb`). |
-| **Database** | SQLite (`sqlite3` gem) | Stores briefs, checklist items, hashed share tokens, answers, deliverables, follow-up drafts, and version snapshots. |
-| **Testing** | Node built-in test runner (`node --test`), Ruby Minitest | Covers clarity scoring, Markdown export, URL encoding, API validation, rate limits, concurrency, and PDF generation. |
+| **Database** | SQLite (`sqlite3` gem) or PostgreSQL (`pg` gem) | Stores briefs, checklist items, deliverables, follow-up drafts, and version snapshots. |
+| **Testing** | Node built-in test runner (`node --test`), Ruby Minitest | Covers clarity scoring, Markdown export, API health and validation, rate limits, concurrency, and PDF generation. |
 
 ```mermaid
 flowchart LR
   Browser["User or Client Browser"] -->|"UI and request flow"| Frontend["React + Vite Frontend"]
   Frontend -->|"/api proxy or VITE_ONEASK_API_URL"| API["Ruby API (OneAsk App)"]
-  API -->|"Parameterized SQL"| DB[("SQLite Database")]
+  API -->|"Parameterized SQL"| DB[("SQLite or PostgreSQL")]
   API -->|"Optional HTTPS + masked PII"| LLM["OpenAI-Compatible API"]
 ```
 
-For full request flows and component boundaries, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+For full request flows and component boundaries, see the [architecture guide](docs/ARCHITECTURE.md). The [API contract](docs/backend-frontend-handoff.md#api-contract) documents health checks and brief endpoints; the [operations guide](docs/operations-guide.md) covers local setup, runtime status, deployment boundaries, and troubleshooting.
 
 ---
 
@@ -164,6 +168,14 @@ npm run test:frontend
 npm run test:backend
 ```
 
+After starting the backend, inspect its public readiness response with:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/api/health
+```
+
+The health endpoint verifies database connectivity and reports the configured storage adapter and extraction capabilities. It never includes credentials or client brief content.
+
 ### Environment Variables
 
 | Variable | Required | Default | Purpose |
@@ -177,7 +189,8 @@ npm run test:backend
 | `ONEASK_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window duration in seconds for the refinement route. |
 | `ONEASK_RATE_LIMIT_MAX_CLIENTS` | No | `10000` | Maximum in-memory client buckets retained by the rate limiter. |
 | `ONEASK_RATE_LIMIT_CLEANUP_SECONDS` | No | `30` | Interval for pruning expired rate-limiter buckets. |
-| `ONEASK_DB_PATH` | No | `backend/data/oneask.sqlite3` | SQLite database file path (serverless Vercel functions default to `/tmp/oneask.sqlite3`). |
+| `ONEASK_DB_PATH` | No | `backend/data/oneask.sqlite3` | SQLite database file path (serverless Vercel functions default to `/tmp/oneask.sqlite3`, which is ephemeral). |
+| `ONEASK_DATABASE_URL` | No | Unset | Optional PostgreSQL connection URL; takes precedence over SQLite and should be used for durable hosted data. Keep it server-side. |
 | `ONEASK_ALLOWED_ORIGIN` | No | `http://localhost:5173` | Allowed CORS origin (`127.0.0.1` and ports `5173`/`5174` also allowed for local dev). |
 | `HOST` / `PORT` | No | `127.0.0.1` / `8000` | Bind interface and port for `backend/server.rb`. |
 | `VITE_ONEASK_API_URL` | No | Empty (uses relative `/api`) | Optional frontend API origin when hosting frontend and backend on separate origins. |
@@ -191,14 +204,16 @@ OneAsk/
 ├── api/                                # Vercel Ruby serverless endpoints (/api/health, /api/refine, /api/public/briefs)
 ├── backend/
 │   ├── http_server.rb                  # Streaming 1 MB request-body guard over WEBrick
-│   ├── oneask.rb                       # Core OneAsk::App router, SQLite schema, AI/local extraction, rate limiting & PDF export
+│   ├── oneask.rb                       # Core OneAsk::App router, SQLite/PostgreSQL schema, AI/local extraction, rate limiting & PDF export
+│   ├── postgres_database.rb            # PostgreSQL adapter used when ONEASK_DATABASE_URL is set
 │   ├── server.rb                       # Local WEBrick HTTP server and CORS/security headers
 │   └── vercel_handler.rb               # Adapter mapping Vercel functions to OneAsk::App
 ├── docs/
 │   ├── media/                          # Product preview/demo videos, thumbnails & logo mark
 │   ├── screenshots/                    # Desktop and mobile UI captures
 │   ├── ARCHITECTURE.md                 # System architecture, diagrams & component overview
-│   └── backend-frontend-handoff.md     # API contract, SQLite schema & deployment notes
+│   ├── backend-frontend-handoff.md     # API contract, database schema & deployment notes
+│   └── operations-guide.md             # Local workflow, health checks, deployment and troubleshooting
 ├── public/
 │   └── robots.txt                      # Crawler rules
 ├── src/
@@ -249,5 +264,6 @@ See [CONTRIBUTIONS.md](CONTRIBUTIONS.md) for a detailed breakdown of team contri
 - [Security Policy](SECURITY.md) — Built-in safeguards, data handling, and private vulnerability reporting
 - [Contributions](CONTRIBUTIONS.md) — Team members, roles, and contribution history
 - [Architecture Overview](docs/ARCHITECTURE.md) — System diagrams, frontend component structure, and design decisions
-- [Backend & Frontend Handoff](docs/backend-frontend-handoff.md) — Detailed API contract, SQLite schema, and deployment notes
+- [Backend & Frontend Handoff](docs/backend-frontend-handoff.md) — API contract, SQLite/PostgreSQL schema, health-check response, and deployment notes
+- [Operations Guide](docs/operations-guide.md) — Local development, runtime health, storage, deployment, troubleshooting, and current product boundaries
 - [License](LICENSE) — MIT License

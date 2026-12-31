@@ -45,10 +45,46 @@ class OneAskBackendTest < Minitest::Test
   end
 
   def test_health_is_public_and_developer_routes_require_a_token
-    assert_equal 200, request("GET", "/api/health")[0]
+    status, payload = json_response(request("GET", "/api/health"))
+    assert_equal 200, status
+    assert_equal "ok", payload.fetch("status")
+    assert_equal "ok", payload.dig("checks", "database", "status")
+    assert_equal "sqlite", payload.dig("checks", "database", "adapter")
+    assert_equal 3, payload.dig("checks", "database", "schema_version")
+    assert_includes %w[ai local_rules], payload.dig("capabilities", "extraction")
+    assert_equal !ENV["OPENAI_API_KEY"].to_s.empty?, payload.dig("capabilities", "prompt_refinement")
+
     status, payload = json_response(request("GET", "/api/briefs", authenticated: false))
     assert_equal 401, status
     assert_equal "unauthorized", payload.dig("error", "code")
+  end
+
+  def test_health_reports_database_failure_without_exposing_internal_details
+    @app.define_singleton_method(:with_db) { raise IOError, "private connection detail" }
+
+    _, stderr = capture_io do
+      status, payload = json_response(request("GET", "/api/health"))
+      assert_equal 503, status
+      assert_equal "degraded", payload.fetch("status")
+      assert_equal "unavailable", payload.dig("checks", "database", "status")
+      refute_includes JSON.generate(payload), "private connection detail"
+    end
+    assert_includes stderr, "OneAsk health check failed"
+  end
+
+  def test_health_reports_postgresql_adapter_and_schema_version
+    database = Object.new
+    database.define_singleton_method(:get_first_value) { |query| query == "SELECT 1" ? 1 : nil }
+    database.define_singleton_method(:schema_version) { 3 }
+    @app.instance_variable_set(:@database_url, "postgresql://test-only")
+    @app.define_singleton_method(:with_db) { |&block| block.call(database) }
+
+    status, payload = json_response(request("GET", "/api/health"))
+
+    assert_equal 200, status
+    assert_equal "postgresql", payload.dig("checks", "database", "adapter")
+    assert_equal 3, payload.dig("checks", "database", "schema_version")
+    refute_includes JSON.generate(payload), "test-only"
   end
 
   def test_rate_limiter_bounds_client_state_and_prunes_expired_buckets

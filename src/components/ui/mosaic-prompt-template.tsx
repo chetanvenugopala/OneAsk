@@ -51,6 +51,11 @@ export type MosaicPlatform = {
 
 export type MosaicAccent = "ice" | "ember" | "lime"
 
+export type MosaicServiceStatus = {
+  state: "checking" | "ready" | "unavailable"
+  message: string
+}
+
 export type MosaicSubmit = {
   prompt: string
   platform: string
@@ -125,6 +130,10 @@ export interface MosaicPromptTemplateProps {
   onGetStarted?: () => void
   /** A pricing button. Defaults to scrolling home and focusing the composer. */
   onPlanSelect?: (plan: MosaicPlan, yearly: boolean) => void
+  /** Optional backend health summary shown in the footer. */
+  serviceStatus?: MosaicServiceStatus
+  /** Retry the public health endpoint from the footer. */
+  onCheckService?: () => void
   /** Enable calling the Ruby backend POST /api/refine endpoint on submit. */
   enableRefinement?: boolean
   /** Hide attachment controls when the submit handler does not process uploads. */
@@ -570,6 +579,8 @@ export default function MosaicPromptTemplate({
   onSubmit,
   onGetStarted,
   onPlanSelect,
+  serviceStatus,
+  onCheckService,
   enableRefinement = false,
   className,
 }: MosaicPromptTemplateProps) {
@@ -883,7 +894,7 @@ export default function MosaicPromptTemplate({
     if (!input) return
 
     input.style.height = "auto"
-    const maxHeight = Math.min(window.innerHeight * 0.6, 480)
+    const maxHeight = Math.min(window.innerHeight * 0.6, 144)
     input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`
     input.style.overflowY = input.scrollHeight > maxHeight ? "auto" : "hidden"
   }, [])
@@ -2584,6 +2595,17 @@ export default function MosaicPromptTemplate({
               <FMark className="mpt-mark-sm" />
               {footerNote}
             </span>
+            {serviceStatus && (
+              <div className="mpt-service-status" data-state={serviceStatus.state} role="status" aria-live="polite">
+                <span className="mpt-service-indicator" aria-hidden="true" />
+                <span>{serviceStatus.message}</span>
+                {onCheckService && (
+                  <button type="button" onClick={onCheckService} disabled={serviceStatus.state === "checking"}>
+                    {serviceStatus.state === "checking" ? "Checking…" : "Check again"}
+                  </button>
+                )}
+              </div>
+            )}
             <span className="mpt-foot-links">
               <button type="button" onClick={() => go("pricing")}>
                 Examples
@@ -2879,6 +2901,12 @@ const MPT_CSS = `
 .mpt-foot-mark .mpt-ptext{width:min(100%,980px)}
 .mpt-foot-row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-top:22px;border-top:1px solid rgba(255,255,255,.08);font-size:13.5px;color:var(--mpt-mute)}
 .mpt-foot-brand{display:inline-flex;align-items:center;gap:10px}
+.mpt-service-status{display:flex;align-items:center;gap:8px;max-width:min(100%,520px);font-size:12px;line-height:1.5}
+.mpt-service-indicator{width:8px;height:8px;flex:none;border-radius:50%;background:#a9dcff;box-shadow:0 0 10px currentColor}
+.mpt-service-status[data-state="checking"] .mpt-service-indicator{background:#f4d27a}
+.mpt-service-status[data-state="unavailable"] .mpt-service-indicator{background:#ff9288}
+.mpt-service-status button{flex:none;padding:5px 9px;border-radius:8px;color:#f2f2f5;background:rgba(255,255,255,.09);box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);transition:background .2s,opacity .2s}
+.mpt-service-status button:disabled{opacity:.55;cursor:wait}
 .mpt-mark-sm{width:22px;height:22px}
 .mpt-foot-links{display:flex;gap:20px}
 .mpt-foot-links button{color:var(--mpt-mute);transition:color .2s}
