@@ -2676,14 +2676,14 @@ const MPT_CSS = `
 .mpt-file .mpt-picon{width:11px;height:11px;fill:var(--mpt-a2)}
 .mpt-file button{width:18px;height:18px;border-radius:6px;font-size:11px;color:#9a9aa2;display:grid;place-items:center}
 .mpt-file button:active{background:rgba(255,255,255,.1);color:#fff}
-.mpt-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px}
-.mpt-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.mpt-tools{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:22px;min-height:38px}
+.mpt-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0;padding-right:180px}
 .mpt-chip{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 11px 0 9px;border-radius:10px;font-size:12.5px;font-weight:500;color:#9d9da4;background:linear-gradient(180deg,rgba(255,255,255,.085),rgba(255,255,255,.04));box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);transition:color .2s,background .2s,box-shadow .2s,transform .2s}
 .mpt-chip .mpt-picon{width:12px;height:12px;fill:currentColor}
 .mpt-chip[aria-checked="true"]{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.08));box-shadow:inset 0 0 0 1px rgba(255,255,255,.2)}
 .mpt-chip[aria-checked="true"] .mpt-picon{fill:var(--mpt-a2)}
 .mpt-chip:active{color:#fff;background:linear-gradient(180deg,rgba(255,255,255,.16),rgba(255,255,255,.08));transform:scale(.96)}
-.mpt-right{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
+.mpt-right{position:absolute;right:0;bottom:0;display:flex;align-items:center;gap:6px;flex:none}
 .mpt-model-wrap{position:relative}
 .mpt-model{display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 10px;border-radius:10px;font-size:12.5px;color:#a3a3aa;transition:background .2s,color .2s,transform var(--mpt-dur-fast) var(--mpt-ease)}
 .mpt-model[aria-expanded="true"],.mpt-model:active{background:rgba(255,255,255,.09);color:#fff}
@@ -2924,7 +2924,8 @@ const MPT_CSS = `
 .mpt-sec-title{width:min(calc(var(--mpt-pxs) * .8 * var(--w)),calc(100cqi - 24px))}
 .mpt-composer{padding:18px 14px 14px 18px;border-radius:22px;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
 .mpt-tools{flex-direction:column;align-items:stretch;gap:14px;margin-top:16px}
-.mpt-right{justify-content:flex-end}
+.mpt-chips{padding-right:0}
+.mpt-right{position:static;justify-content:flex-end}
 .mpt-model-wrap{margin-right:auto}
 .mpt-menu{left:0;right:auto;transform-origin:10% 100%}
 .mpt-missing-chip{min-height:36px;padding:0 14px}
