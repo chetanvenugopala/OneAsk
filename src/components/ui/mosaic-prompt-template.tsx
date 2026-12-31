@@ -621,7 +621,6 @@ export default function MosaicPromptTemplate({
   const [built, setBuilt] = React.useState({ name: "", platform: "", prompt: "" })
   const [brief, setBrief] = React.useState(null as MosaicBrief | null)
   const [checkedCriteria, setCheckedCriteria] = React.useState({} as Record<string, boolean>)
-  const [followUpTone, setFollowUpTone] = React.useState("warm" as "warm" | "professional" | "brief")
   const [followUpMessage, setFollowUpMessage] = React.useState("")
   const [followUpCopied, setFollowUpCopied] = React.useState(false)
   const [submitError, setSubmitError] = React.useState("")
@@ -655,17 +654,8 @@ export default function MosaicPromptTemplate({
   }, [brief])
 
   React.useEffect(() => {
-    if (!brief?.next_question) {
-      setFollowUpMessage("")
-      return
-    }
-    const opening = followUpTone === "professional"
-      ? "Hello, I'm finalizing your project brief and need one detail:"
-      : followUpTone === "brief"
-        ? "Quick question to finish your brief:"
-        : "Hi! I'm putting your project brief together and have one quick question:"
-    setFollowUpMessage(`${opening}\n\n${brief.next_question.question}`)
-  }, [brief?.id, brief?.next_question?.key, brief?.next_question?.question, followUpTone])
+    setFollowUpMessage(brief?.next_question?.question || "")
+  }, [brief?.id, brief?.next_question?.key, brief?.next_question?.question])
 
   /* ---------- navigation ---------- */
 
@@ -2388,17 +2378,8 @@ export default function MosaicPromptTemplate({
                           <h2 id="mpt-follow-up-title">Follow-up question</h2>
                           <p>Ask this highest-priority unanswered question directly, or copy it into your own message.</p>
                           <label>
-                            Tone
-                            <select value={followUpTone} onChange={(event) =>
-                              setFollowUpTone(event.target.value as "warm" | "professional" | "brief")}>
-                              <option value="warm">Warm</option>
-                              <option value="professional">Professional</option>
-                              <option value="brief">Brief</option>
-                            </select>
-                          </label>
-                          <label>
-                            Message
-                            <textarea rows={5} value={followUpMessage}
+                            Question
+                            <textarea rows={3} value={followUpMessage}
                               onChange={(event) => setFollowUpMessage(event.target.value)} />
                           </label>
                           <div className="mpt-follow-up-actions">
