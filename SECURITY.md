@@ -2,7 +2,7 @@
 
 Thank you for helping keep OneAsk safe for everyone. We welcome coordinated, private security reports and review every submission carefully.
 
-## Built-in Protections
+## Built-in Protections 
 
 - **Scoped access controls:** Developer endpoints (`/api/briefs*`) require an `Authorization: Bearer` token (`ONEASK_ADMIN_TOKEN`, minimum 32 bytes when starting the Ruby server) validated via byte-wise comparison (`secure_equal?`).
 - **Request bounds and validation:** JSON request payloads are capped at 1 MB (`BoundedHTTPRequest` and `parse_json`), and string fields enforce strict length limits (`source_text`: 20,000 chars, `/api/refine` `prompt`: 8,000 chars, `question_overrides`: 500 chars for known checklist keys).
