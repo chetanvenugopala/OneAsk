@@ -2279,23 +2279,6 @@ export default function MosaicPromptTemplate({
                       <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
                     )}
                     <div className="mpt-done-actions mpt-enter">
-                      {uiFeatures.showCopyClientLink && brief?.client_url && (
-                        <button
-                          type="button"
-                          className="mpt-ghost"
-                          onClick={async () => {
-                            try {
-                              await navigator.clipboard.writeText(brief.client_url || "")
-                              setCopiedClientLink(true)
-                              window.setTimeout(() => setCopiedClientLink(false), 2000)
-                            } catch {
-                              setSubmitError("Could not copy the client link. Open the link below and copy it from the address bar.")
-                            }
-                          }}
-                        >
-                          {copiedClientLink ? "Link copied" : "Copy client link"}
-                        </button>
-                      )}
                       {refined && (
                         <>
                           <button type="button" className="mpt-ghost" onClick={copyRefined} aria-live="polite">
