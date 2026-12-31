@@ -40,21 +40,25 @@ test("analyzeBriefDetails scores vague, partial, and clear briefs accurately", (
   assert.equal(clear.missing.length, 0)
 })
 
-test("uiFeatures defaults hide acceptance checklist and client follow-up until enabled", () => {
+test("uiFeatures defaults hide acceptance checklist, client follow-up, and copy client link until enabled", () => {
   assert.equal(UI_FEATURES.showAcceptanceChecklist, false)
   assert.equal(UI_FEATURES.showClientFollowUp, false)
+  assert.equal(UI_FEATURES.showCopyClientLink, false)
 
   const defaults = resolveUiFeatures()
   assert.equal(defaults.showAcceptanceChecklist, false)
   assert.equal(defaults.showClientFollowUp, false)
+  assert.equal(defaults.showCopyClientLink, false)
   assert.equal(defaults.missingInfoChips, true)
 
   const enabled = resolveUiFeatures({
     showAcceptanceChecklist: true,
     showClientFollowUp: true,
+    showCopyClientLink: true,
   })
   assert.equal(enabled.showAcceptanceChecklist, true)
   assert.equal(enabled.showClientFollowUp, true)
+  assert.equal(enabled.showCopyClientLink, true)
 })
 
 test("formatBriefMarkdown produces structured markdown with original notes", () => {

@@ -2292,7 +2292,7 @@ export default function MosaicPromptTemplate({
                       <p className="mpt-done-prompt mpt-enter">{built.prompt}</p>
                     )}
                     <div className="mpt-done-actions mpt-enter">
-                      {brief?.client_url && (
+                      {uiFeatures.showCopyClientLink && brief?.client_url && (
                         <button
                           type="button"
                           className="mpt-ghost"

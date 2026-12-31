@@ -13,6 +13,8 @@ export const UI_FEATURES = {
   showAcceptanceChecklist: false,
   /** 7. Share-ready client follow-up message box below the extracted brief result. */
   showClientFollowUp: false,
+  /** 8. Copy client link button in the completed brief action bar. */
+  showCopyClientLink: false,
 } as const
 
 export type UIFeatureFlags = { [K in keyof typeof UI_FEATURES]: boolean }
