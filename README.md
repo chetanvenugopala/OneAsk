@@ -1,4 +1,4 @@
-<div align="center"> 
+<div align="center">  
  
 <img src="docs/media/oneask-logo.png" alt="OneAsk logo" width="72" height="72" />
 
