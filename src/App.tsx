@@ -1,8 +1,6 @@
 "use client"
 
 import MosaicPromptTemplate, { type MosaicBrief, type MosaicBriefItem, type MosaicDeliverable, type MosaicSubmit } from "@/components/ui/mosaic-prompt-template"
-import ClientQuestionnaire from "@/components/ClientQuestionnaire"
-import { clientQuestionnaireUrl } from "@/lib/clientQuestionnaireUrl"
 
 const API_BASE_URL = (import.meta.env.VITE_ONEASK_API_URL || "").replace(/\/+$/, "")
 
@@ -63,26 +61,19 @@ async function extractBrief({ prompt, model, signal }: MosaicSubmit): Promise<Mo
 
   const brief = isRecord(payload) ? payload.brief : null
   const deliverables = isRecord(payload) ? payload.deliverables : null
-  const clientToken = isRecord(payload) && typeof payload.client_token === "string" ? payload.client_token : null
-  const clientUrl = isRecord(payload) && typeof payload.client_url === "string" ? payload.client_url : null
   if (!isBrief(brief) || !Array.isArray(deliverables) || !deliverables.every(isDeliverable)) {
     throw new Error("OneAsk returned an incomplete brief. Please try again.")
   }
-  const sameOriginClientUrl = clientToken
-    ? clientQuestionnaireUrl(window.location.origin, clientToken)
-    : undefined
-  return { ...brief, deliverables, client_url: sameOriginClientUrl || clientUrl || undefined }
+  return { ...brief, deliverables }
 }
 
 export default function Demo() {
-  const clientToken = new URLSearchParams(window.location.search).get("client_token")
-  if (clientToken) return <ClientQuestionnaire token={clientToken} />
-
   return (
     <MosaicPromptTemplate
       onSubmit={extractBrief}
       platforms={[]}
       attachmentsEnabled={false}
+      featureFlags={{ showClientFollowUp: true }}
       brand="OneAsk"
       headline={["Messy client ask.", "Clear next steps."]}
       composerPlaceholder="Paste the client’s website request..."
@@ -99,7 +90,7 @@ export default function Demo() {
         { icon: "spark", title: "Start with the real ask", body: "Paste the client’s words as they sent them. No polished prompt or intake template required." },
         { icon: "eye", title: "Keep evidence in view", body: "Confirmed details retain an exact client quote. Uncertain details stay labeled as assumptions." },
         { icon: "bars", title: "See what is still missing", body: "A website checklist surfaces open details instead of hiding gaps in a confident-sounding summary." },
-        { icon: "chat", title: "Get one useful answer", body: "Share a client link that asks the highest-priority question first and lets clients clarify or approve assumptions." },
+        { icon: "chat", title: "Ask the next useful question", body: "Get the highest-priority unanswered question to ask directly, without sending clients to another page." },
         { icon: "code", title: "Turn the brief into a handoff", body: "Track acceptance criteria and deliverables, then copy or download a Markdown brief." },
         { icon: "rocket", title: "Follow up without losing control", body: "Edit a ready-to-send message for the next blocker. OneAsk never sends it automatically." },
       ]}

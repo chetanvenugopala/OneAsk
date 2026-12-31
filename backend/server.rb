@@ -15,12 +15,6 @@ app = OneAsk::App.new
 port = Integer(ENV.fetch("PORT", "8000"))
 host = ENV.fetch("HOST", "127.0.0.1")
 allowed_origin = ENV.fetch("ONEASK_ALLOWED_ORIGIN", "http://localhost:5173")
-sweep_interval = Float(ENV.fetch("ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS", "60"))
-unless sweep_interval.finite? && sweep_interval.positive?
-  abort "ONEASK_FOLLOW_UP_SWEEP_INTERVAL_SECONDS must be a finite number greater than zero"
-end
-generated = app.generate_due_follow_ups
-warn("Generated #{generated} overdue follow-up draft(s).") if generated.positive?
 
 server = OneAsk::HTTPServer.new(
   BindAddress: host,
@@ -59,20 +53,4 @@ server.mount("/", api_handler)
 trap("INT") { server.shutdown }
 trap("TERM") { server.shutdown }
 warn("OneAsk API listening at http://#{host}:#{port}")
-sweeper = Thread.new do
-  loop do
-    sleep sweep_interval
-    begin
-      generated = app.generate_due_follow_ups
-      warn("Generated #{generated} overdue follow-up draft(s).") if generated.positive?
-    rescue StandardError => error
-      warn("OneAsk follow-up sweeper failed: #{error.class}: #{error.message}")
-    end
-  end
-end
-begin
-  server.start
-ensure
-  sweeper.kill
-  sweeper.join
-end
+server.start
